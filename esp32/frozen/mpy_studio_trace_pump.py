@@ -25,6 +25,22 @@ _running = False
 bytes_in = 0
 cmds = 0
 continues = 0
+PUMP_TRANSPORT_REVISION = 2
+trace_drained = 0
+trace_written = 0
+trace_dropped = 0
+reply_dropped = 0
+
+
+def transport_snapshot():
+    return {'revision': PUMP_TRANSPORT_REVISION, 'trace_drained': trace_drained,
+            'trace_written': trace_written, 'trace_dropped': trace_dropped,
+            'reply_dropped': reply_dropped}
+
+
+def _write_reply(cdc, frame):
+    global reply_dropped
+    reply_dropped += len(frame) - _write_all(cdc, frame)
 
 
 def _write_all(cdc, data, max_retries=40):
@@ -79,6 +95,7 @@ def _globals_reply(depth):
 
 def _pump():
     global _running, bytes_in, cmds, continues
+    global trace_drained, trace_written, trace_dropped
     import mpy_studio_dbgref as dbgref
     cdc = dbgref.cdc
     cmd_buf = bytearray()
@@ -119,35 +136,15 @@ def _pump():
         # ESP32-S3 TinyUSB CDC uses a Python-side buffering layer. Keep each
         # drain burst short so USB callbacks and the FreeRTOS idle/tick work
         # get regular CPU time while RTA is producing events.
-        while chunks < 2:
-            data = dbg.read_trace(128)
+        while chunks < 8:
+            data = dbg.read_trace(256)
             if not data:
                 break
             chunks += 1
-            try:
-                written = 0
-                retries = 0
-                while written < len(data) and _running:
-                    try:
-                        if not (cdc.is_open() and cdc.dtr):
-                            break
-                        w = cdc.write(data[written:])
-                        if w:
-                            written += w
-                            retries = 0
-                        else:
-                            retries += 1
-                            if retries > 100:  # host disconnected or buffer stuck
-                                break
-                            time.sleep_ms(1)
-                    except OSError:
-                        # EWOULDBLOCK / buffer full - retry
-                        retries += 1
-                        if retries > 100:
-                            break
-                        time.sleep_ms(1)
-            except Exception:
-                pass
+            trace_drained += len(data)
+            sent = _write_all(cdc, data)
+            trace_written += sent
+            trace_dropped += len(data) - sent
 
         try:
             inc = cdc.read(64)
@@ -223,7 +220,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x16:
@@ -237,7 +234,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x1D:
@@ -260,7 +257,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x1E:
@@ -273,7 +270,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x1F:
@@ -285,7 +282,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x17:
@@ -298,7 +295,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x12:
@@ -333,7 +330,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x18:
@@ -383,7 +380,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x19:
@@ -427,7 +424,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x1A:
@@ -446,7 +443,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x21:
@@ -458,7 +455,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x20:
@@ -470,7 +467,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x1B:
@@ -485,7 +482,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             elif cmd_type == 0x1C:
@@ -500,7 +497,7 @@ def _pump():
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
                 try:
-                    _write_all(cdc, frame)
+                    _write_reply(cdc, frame)
                 except Exception:
                     pass
             cmd_buf[:] = cmd_buf[total:]
@@ -508,7 +505,7 @@ def _pump():
             cmd_buf[:] = cmd_buf[1:]
 
         dbg.unmute()
-        time.sleep_ms(5)
+        time.sleep_ms(1)
 
 
 def start():

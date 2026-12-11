@@ -1,3 +1,52 @@
+# ESP32-S3 and ESP32-C3 RTA integrity candidates (2026-12-11)
+
+**Development candidates only.** Pico 2 W QA-04 passed on its separately
+archived firmware. That result is not ESP32 qualification.
+
+| Board | Normal REPL/upload | Dedicated debugger |
+|---|---|---|
+| ESP32-S3 | USB-Serial/JTAG connector | Native USB CDC connector |
+| ESP32-C3 | Stock USB Serial/JTAG or board UART0 REPL | UART1 via external 3.3 V USB-TTL adapter |
+
+S3 uses the stable SPSC transmit queue, bounded drain, complete-write handling
+and separate transport byte counters. C3 does not have a programmable USB
+device peripheral like the S3. Its development candidate uses UART1 at
+921600 baud, 8N1, with TX GPIO4 and RX GPIO5. Check the exact board schematic
+and ensure those pins are free before use; these are candidate defaults, not
+a universal board pinout. Cross TX to RX, RX to TX, connect common GND, and
+use **3.3 V logic**, not RS-232 or 5 V. Power the board normally; do not
+connect the adapter's VCC. UART has no USB-DTR disconnect notification,
+so use a dedicated idle board and turn RTA off before unplugging the adapter.
+
+The candidate isolates RTA to the main Python thread (not a full FreeRTOS
+scheduler trace), reserves complete timing transitions and records transport
+revision 2 byte-conservation evidence. S3 uses a 32 KiB native trace ring;
+C3 uses 16 KiB. These static RAM budgets and sustained throughput must be
+measured separately. Neither board is physically qualified by a build.
+
+Use the board-specific artifact and its VERSION.txt. Check the chip before
+flashing; never flash an S3 image on a C3 or erase an existing filesystem
+without a backup. Use the build's partition/flash metadata and board
+documentation for flashing offsets. Keep the stock REPL independent.
+
+With the companion Studio qualification changes, use the actual COM ports:
+
+```powershell
+npm run qualify:hardware -- --port COM11 --board esp32s3 --confirm-dedicated-board --cycles 100 --files --debug-port COM13 --confirm-separate-debug-adapter --debug-execution --rta-stress
+npm run qualify:hardware -- --port <REPL_COM> --board esp32c3 --confirm-dedicated-board --cycles 100 --files --debug-port <UART_ADAPTER_COM> --confirm-separate-debug-adapter --debug-execution --rta-stress
+```
+
+The S3 COM numbers are historical examples, not current detection; replace
+all placeholders with actual enumerated ports. C3 debug baud defaults to
+921600 for this test. The host bridge can also use MPS_DEBUG_BAUD=921600;
+normal REPL baud remains unchanged. Full VS Code GUI configuration and
+hardware stress, watchdog/reset recovery and at least 30-second RTA endurance
+must still be validated on each target. No stable image is replaced.
+
+---
+
+## Historical S3 checkpoint (before transport revision 2)
+
 # ESP32-S3 debugger hardware-test layout
 
 For the current hardware-validation phase use the two ESP32-S3 USB interfaces
