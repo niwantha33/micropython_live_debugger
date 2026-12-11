@@ -5,6 +5,7 @@ on:
     branches:
       - fix/pico-frozen-rta-integration-candidate
       - fix/rp2-integrated-scope-step-rta
+      - fix/rp2-rta-usb-feedback
     paths:
       - 'firmware/patches/**'
       - 'firmware/MICROPYTHON_REF'
@@ -87,6 +88,8 @@ jobs:
           grep -q 'm_scope_step_revision_obj' "$HOME/micropython/py/moddbg.c"
           grep -q 'm_globals_obj' "$HOME/micropython/py/moddbg.c"
           grep -q 'rta_ring_free() < timing_bytes' "$HOME/micropython/py/moddbg.c"
+          grep -q 'mp_dbg_rta_usb_depth == 0' "$HOME/micropython/py/moddbg.h"
+          grep -q '++mp_dbg_rta_usb_depth' "$HOME/micropython/shared/tinyusb/mp_usbd_runtime.c"
 
       - name: Test frozen Pico bootstrap without hardware
         run: |
@@ -169,7 +172,7 @@ jobs:
           ELF="$HOME/micropython/ports/rp2/build-${{ matrix.board }}/firmware.elf"
           test -s "$ELF"
           strings -a "$ELF" > "$RUNNER_TEMP/frozen-rta-elf-strings.txt"
-          for symbol in rta_on rta_off rta_names_on globals scope_step_revision; do
+          for symbol in rta_on rta_off rta_names_on globals scope_step_revision rta_transport_revision rta_usb_callbacks; do
             grep -Fxq "$symbol" "$RUNNER_TEMP/frozen-rta-elf-strings.txt" || {
               echo "ERROR: linked ELF missing dbg.$symbol"; exit 1;
             }
@@ -210,6 +213,8 @@ jobs:
             echo "bootstrap: frozen-pico-two-phase"
             echo "scope_step_revision: 1"
             echo "rta_core_isolation_patch: 0024"
+            echo "rta_transport_revision: 1"
+            echo "rta_usb_feedback_patch: 0025"
             echo "qualification: UNVALIDATED"
             echo "pump_protocol: 5"
             echo "pump_build: 2026-10-07-rta-viewer-v5"
@@ -220,7 +225,7 @@ jobs:
       - name: Upload test firmware
         uses: actions/upload-artifact@v4
         with:
-          name: integrated-${{ matrix.id }}-frozen-scope-step-rta-UNVALIDATED
+          name: integrated-${{ matrix.id }}-frozen-rta-transport-v1-UNVALIDATED
           path: out/
           if-no-files-found: error
           retention-days: 14
