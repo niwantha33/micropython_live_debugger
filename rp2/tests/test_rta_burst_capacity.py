@@ -34,7 +34,7 @@ typedef unsigned mp_obj_t;
 typedef struct { unsigned key, value; } mp_rom_map_elem_t;
 #define MP_OBJ_NEW_SMALL_INT(x) (x)
 #define mp_obj_new_int_from_uint(x) (x)
-#define MP_DEFINE_CONST_FUN_OBJ_0(name, fn) static unsigned name
+#define MP_DEFINE_CONST_FUN_OBJ_0(name, fn) unsigned name
 #define MP_ROM_QSTR(x) 0
 #define MP_ROM_PTR(x) 0
 static const mp_rom_map_elem_t dbg_module_globals_table[] = {
