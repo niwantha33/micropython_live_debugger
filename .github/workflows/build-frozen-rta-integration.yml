@@ -6,6 +6,7 @@ on:
       - fix/pico-frozen-rta-integration-candidate
       - fix/rp2-integrated-scope-step-rta
       - fix/rp2-rta-usb-feedback
+      - fix/rp2350-rta-burst-capacity
     paths:
       - 'firmware/patches/**'
       - 'firmware/MICROPYTHON_REF'
@@ -87,7 +88,7 @@ jobs:
           grep -q 'MP_DBG_RTA_ALLOWED' "$HOME/micropython/py/moddbg.h"
           grep -q 'm_scope_step_revision_obj' "$HOME/micropython/py/moddbg.c"
           grep -q 'm_globals_obj' "$HOME/micropython/py/moddbg.c"
-          grep -q 'rta_ring_free() < timing_bytes' "$HOME/micropython/py/moddbg.c"
+          grep -q 'free_bytes < timing_bytes' "$HOME/micropython/py/moddbg.c"
           grep -q 'mp_dbg_rta_usb_depth == 0' "$HOME/micropython/py/moddbg.h"
           grep -q '++mp_dbg_rta_usb_depth' "$HOME/micropython/shared/tinyusb/mp_usbd_runtime.c"
 
@@ -182,6 +183,14 @@ jobs:
               echo "ERROR: linked ELF missing frozen module/pump $symbol"; exit 1;
             }
           done
+          if [[ "${{ matrix.id }}" == pico2* ]]; then
+            for symbol in rta_ring_revision rta_ring_capacity rta_ring_reservation_peak; do
+              grep -Fxq "$symbol" "$RUNNER_TEMP/frozen-rta-elf-strings.txt"
+            done
+            arm-none-eabi-nm -S "$ELF" | awk '$4 == "dbg_ring" && $2 == "00008000" { found=1 } END { exit !found }'
+          else
+            arm-none-eabi-nm -S "$ELF" | awk '$4 == "dbg_ring" && $2 == "00001000" { found=1 } END { exit !found }'
+          fi
           echo "Verified frozen CDC bootstrap, protocol-v5 pump and opt-in 0x07 RTA exports for ${{ matrix.board }}"
 
       - name: Stage firmware artifact
@@ -215,6 +224,12 @@ jobs:
             echo "rta_core_isolation_patch: 0024"
             echo "rta_transport_revision: 1"
             echo "rta_usb_feedback_patch: 0025"
+            if [[ "${{ matrix.id }}" == pico2* ]]; then
+              echo "rta_ring_revision: 1"
+              echo "rta_ring_capacity: 32767"
+            else
+              echo "rta_ring_capacity: 4095"
+            fi
             echo "qualification: UNVALIDATED"
             echo "pump_protocol: 5"
             echo "pump_build: 2026-10-07-rta-viewer-v5"
@@ -225,7 +240,7 @@ jobs:
       - name: Upload test firmware
         uses: actions/upload-artifact@v4
         with:
-          name: integrated-${{ matrix.id }}-frozen-rta-transport-v1-UNVALIDATED
+          name: integrated-${{ matrix.id }}-frozen-rta-burst-v1-UNVALIDATED
           path: out/
           if-no-files-found: error
           retention-days: 14
