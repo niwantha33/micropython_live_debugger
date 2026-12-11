@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/pico-frozen-rta-integration-candidate
+      - fix/rp2-integrated-scope-step-rta
     paths:
       - 'firmware/patches/**'
       - 'firmware/MICROPYTHON_REF'
@@ -77,6 +78,15 @@ jobs:
             bash "$p"
           done
 
+
+      - name: Require integrated scope-step and RTA source
+        run: |
+          set -euo pipefail
+          test -f firmware/patches/0024-rp2-rta-core-isolation.sh
+          grep -q 'MP_DBG_RTA_ALLOWED' "$HOME/micropython/py/moddbg.h"
+          grep -q 'm_scope_step_revision_obj' "$HOME/micropython/py/moddbg.c"
+          grep -q 'm_globals_obj' "$HOME/micropython/py/moddbg.c"
+          grep -q 'rta_ring_free() < timing_bytes' "$HOME/micropython/py/moddbg.c"
 
       - name: Test frozen Pico bootstrap without hardware
         run: |
@@ -164,7 +174,7 @@ jobs:
               echo "ERROR: linked ELF missing dbg.$symbol"; exit 1;
             }
           done
-          for symbol in mpy_studio_pico_boot.py mpy_studio_pico_start.py 2026-10-07-rta-viewer-v5; do
+          for symbol in mpy_studio_pico_boot.py mpy_studio_pico_start.py mpy_studio_pico_dbgref.py mpy_studio_pico_trace_pump.py usb/device/cdc.py 2026-10-07-rta-viewer-v5; do
             grep -Fq "$symbol" "$RUNNER_TEMP/frozen-rta-elf-strings.txt" || {
               echo "ERROR: linked ELF missing frozen module/pump $symbol"; exit 1;
             }
@@ -199,6 +209,8 @@ jobs:
             echo "transport: PICO_CDC0=REPL_UPLOAD,PICO_CDC1=DEBUGGER"
             echo "bootstrap: frozen-pico-two-phase"
             echo "scope_step_revision: 1"
+            echo "rta_core_isolation_patch: 0024"
+            echo "qualification: UNVALIDATED"
             echo "pump_protocol: 5"
             echo "pump_build: 2026-10-07-rta-viewer-v5"
             echo "pump_source_commit: b6e862bdc473301957a5d08af26c4e3f02e337c0"
@@ -208,7 +220,7 @@ jobs:
       - name: Upload test firmware
         uses: actions/upload-artifact@v4
         with:
-          name: debug-firmware-${{ matrix.id }}-frozen-rta-integration-test
+          name: integrated-${{ matrix.id }}-frozen-scope-step-rta-UNVALIDATED
           path: out/
           if-no-files-found: error
           retention-days: 14
