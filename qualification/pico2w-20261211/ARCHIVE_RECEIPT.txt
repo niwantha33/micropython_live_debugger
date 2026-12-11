@@ -1,0 +1,4 @@
+Original artifact ID: 16513818531
+Original workflow: 48766558093
+UF2 SHA256: 986ff70882fd42643892387d3b31ada68a199923d6161e1a6ac1dd8cd7d21172
+Original build metadata preserved; physical flash hash unverified.
