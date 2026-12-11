@@ -39,23 +39,23 @@ source = once(source, "#define DBG_RING_SIZE 32768\n#else",
 #elif defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32C3
 #define DBG_RING_SIZE 16384
 #else""")
-# Extend complete transition reservation and native ring telemetry to ESP targets.
-source = source.replace("#if defined(PICO_RP2350) && PICO_RP2350",
-    "#if (defined(PICO_RP2350) && PICO_RP2350) || (defined(ESP_PLATFORM) && (CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C3))")
-# The reservation guards and publication barriers in 0024/0027 apply on ESP too.
-source = source.replace("#if defined(PICO_RP2040) || defined(PICO_RP2350)",
-    "#if defined(PICO_RP2040) || defined(PICO_RP2350) || (defined(ESP_PLATFORM) && (CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C3))")
-# The existing RP2 transport revision API will now be compiled on ESP;
-# depth counters there are zero; the ESP callback suppression is independent.
-usb = once(usb, "    nlr_buf_t nlr;\n    if (nlr_push(&nlr) == 0) {",
-    """    #if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32S3
-    const bool rta_esp_main = mp_thread_is_main_thread();
-    if (rta_esp_main) {
-        ++mp_dbg_rta_esp_usb_depth;
-    }
-    #endif
-    nlr_buf_t nlr;
-    if (nlr_push(&nlr) == 0) {""") if usb.count("    nlr_buf_t nlr;\n    if (nlr_push(&nlr) == 0) {") == 1 else usb
+# Extend only reservation/telemetry guards, not the separate board size selector
+# or the RP2 USB-specific variables/APIs.
+esp = "(defined(ESP_PLATFORM) && (CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C3))"
+rp2350 = "#if defined(PICO_RP2350) && PICO_RP2350"
+rp2 = "#if defined(PICO_RP2040) || defined(PICO_RP2350)"
+for anchor in ("// Producer-side occupancy", "            const size_t occupied",
+               "    rta_ring_reservation_peak = 0;",
+               "static mp_obj_t m_rta_ring_revision(void)", "    { MP_ROM_QSTR(MP_QSTR_rta_ring_revision)"):
+    source = once(source, rp2350 + "\n" + anchor,
+                  rp2350 + " || " + esp + "\n" + anchor)
+for anchor in ("            const size_t timing_bytes", "            }\n            #endif",
+               "    MP_DBG_BARRIER();", "        MP_DBG_BARRIER();",
+               "static mp_obj_t m_cdc_memory_barrier(void)", "    { MP_ROM_QSTR(MP_QSTR_cdc_memory_barrier)"):
+    old = rp2 + "\n" + anchor
+    if source.count(old) < 1:
+        raise SystemExit("0028: missing reservation/barrier anchor " + anchor)
+    source = source.replace(old, rp2 + " || " + esp + "\n" + anchor)
 # Restrict edits to the callback dispatch (other NLR blocks must not change).
 start = usb.index("static mp_obj_t usbd_callback_function_n(")
 end = usb.index("\n}", start) + 2
