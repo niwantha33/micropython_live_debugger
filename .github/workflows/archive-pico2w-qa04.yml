@@ -1,0 +1,59 @@
+name: Preserve original Pico 2 W QA-04 candidate
+on:
+  push:
+    branches: [qualified/pico2w-rta-20261211]
+    paths: ['.github/workflows/archive-pico2w-qa04.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  archive:
+    if: github.ref == 'refs/heads/qualified/pico2w-rta-20261211'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact original artifact and extract immutable checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16513818531/zip" \
+            -o "$RUNNER_TEMP/candidate.zip"
+          echo "97496c58533bd5b51f06065de2b60ac6c1ad0a6cec46ac8712d8733c51ce0059  $RUNNER_TEMP/candidate.zip" | sha256sum -c -
+          python3 - "$RUNNER_TEMP/candidate.zip" <<'PY'
+          import hashlib, pathlib, sys, zipfile
+          dest = pathlib.Path("qualification/pico2w-20261211")
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              names = archive.namelist()
+              for rel in ("firmware_pico2_w.uf2", "VERSION.txt", "symbols/firmware.elf"):
+                  source = "Pico2w/" + rel
+                  if names.count(source) != 1:
+                      raise SystemExit("Missing/ambiguous original artifact member: " + source)
+                  target = dest / rel
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(archive.read(source))
+              if "Pico2w/symbols/firmware.map" in names:
+                  (dest / "symbols/firmware.map").write_bytes(archive.read("Pico2w/symbols/firmware.map"))
+          info = dict(line.split(": ", 1) for line in (dest / "VERSION.txt").read_text().splitlines() if ": " in line)
+          digest = hashlib.sha256((dest / "firmware_pico2_w.uf2").read_bytes()).hexdigest()
+          assert info["sha256"] == digest
+          assert info["source_commit"] == "38552fcc38bef790249eea64eca23f354c9cc783"
+          assert info["board"] == "RPI_PICO2_W"
+          assert info["debug_cdc_tx_revision"] == "2"
+          (dest / "ARCHIVE_RECEIPT.txt").write_text(
+              "Original artifact ID: 16513818531\n"
+              "Original workflow: 48766558093\n"
+              "UF2 SHA256: " + digest + "\n"
+              "Original build metadata preserved; physical flash hash unverified.\n")
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add qualification/pico2w-20261211
+          if ! git diff --cached --quiet; then
+            git commit -m "Archive exact original Pico 2 W QA-04 candidate and symbols"
+            git push origin HEAD:qualified/pico2w-rta-20261211
+          fi
