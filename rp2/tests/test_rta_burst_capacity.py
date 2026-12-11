@@ -61,6 +61,26 @@ int main(void) {
     assert(dbg_lost == 22);
     reset();
     assert(m_rta_ring_reservation_peak() == 0);
+#elif defined(PICO_RP2040)
+    assert(sizeof(dbg_ring) == 16384);
+    assert(m_rta_ring_capacity() == 16383);
+    assert(m_rta_ring_revision() == 1);
+    // A full 64-iteration burst plus non-target traffic must fit.
+    dbg_head = 8192;
+    reserve(22);
+    assert(dbg_lost == 0);
+    assert(m_rta_ring_reservation_peak() == 8214);
+    dbg_head = 16376;
+    reserve(22);
+    assert(dbg_lost == 22);
+    assert(m_rta_ring_reservation_peak() == 16376);
+    dbg_tail = 16376;
+    dbg_head = 10;
+    assert(rta_ring_free() == 16365);
+    reserve(22);
+    assert(dbg_lost == 22);
+    reset();
+    assert(m_rta_ring_reservation_peak() == 0);
 #else
     assert(sizeof(dbg_ring) == 4096);
     dbg_head = 4090;
