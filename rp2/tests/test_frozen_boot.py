@@ -35,20 +35,25 @@ class FrozenPicoBootstrapTests(unittest.TestCase):
         )
         usb.device = device
 
+        dbg = types.ModuleType("dbg")
+        dbg.cdc_memory_barrier = lambda: None
         fake_modules = {
+            "dbg": dbg,
             "usb": usb,
             "usb.device": device,
             "usb.device.cdc": cdc,
             "mpy_studio_pico_dbgref": dbgref,
             "mpy_studio_pico_trace_pump": pump,
         }
-        with patch.dict(sys.modules, fake_modules):
+        with patch.dict(sys.modules, fake_modules), patch.object(sys, 'path', [str(FROZEN), *sys.path]):
             ns = runpy.run_path(str(FROZEN / "mpy_studio_pico_boot.py"))
             self.assertEqual(events[0][0], "create_cdc")
             self.assertEqual(events[1][0], "init")
             self.assertTrue(events[1][2]["builtin_driver"])
             self.assertEqual(events[0][1]["timeout"], 0)
             self.assertIsNotNone(dbgref.cdc)
+            self.assertEqual(dbgref.cdc.tx_snapshot()["revision"], 2)
+            self.assertEqual(dbgref.cdc._wb.writable(), 4096)
             self.assertIs(sys.modules["dbgref"], dbgref)
             self.assertNotIn("start_pump", events)
             # Late startup must use the existing reference, without importing

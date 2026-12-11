@@ -7,6 +7,7 @@ on:
       - fix/rp2-integrated-scope-step-rta
       - fix/rp2-rta-usb-feedback
       - fix/rp2350-rta-burst-capacity
+      - fix/rp2-rta-cdc-integrity
     paths:
       - 'firmware/patches/**'
       - 'firmware/MICROPYTHON_REF'
@@ -117,6 +118,9 @@ jobs:
           grep -q 'PUMP_PROTOCOL = 5' "$BOARD_DIR/mpy_studio_frozen/mpy_studio_pico_trace_pump.py"
           grep -q 'PUMP_BUILD = "2026-10-07-rta-viewer-v5"' "$BOARD_DIR/mpy_studio_frozen/mpy_studio_pico_trace_pump.py"
 
+          python3 rp2/prepare_debug_pump.py "$BOARD_DIR/mpy_studio_frozen/mpy_studio_pico_trace_pump.py"
+          python3 rp2/check_debug_pump.py "$BOARD_DIR/mpy_studio_frozen/mpy_studio_pico_trace_pump.py"
+
           # Keep the original board manifest (including Wi-Fi/BLE packages).
           # Plain Pico/Pico2 have no board-specific manifest: include stock one.
           if [ ! -e "$BOARD_DIR/manifest.py" ]; then
@@ -173,12 +177,12 @@ jobs:
           ELF="$HOME/micropython/ports/rp2/build-${{ matrix.board }}/firmware.elf"
           test -s "$ELF"
           strings -a "$ELF" > "$RUNNER_TEMP/frozen-rta-elf-strings.txt"
-          for symbol in rta_on rta_off rta_names_on globals scope_step_revision rta_transport_revision rta_usb_callbacks; do
+          for symbol in rta_on rta_off rta_names_on globals scope_step_revision rta_transport_revision rta_usb_callbacks cdc_memory_barrier; do
             grep -Fxq "$symbol" "$RUNNER_TEMP/frozen-rta-elf-strings.txt" || {
               echo "ERROR: linked ELF missing dbg.$symbol"; exit 1;
             }
           done
-          for symbol in mpy_studio_pico_boot.py mpy_studio_pico_start.py mpy_studio_pico_dbgref.py mpy_studio_pico_trace_pump.py usb/device/cdc.py 2026-10-07-rta-viewer-v5; do
+          for symbol in mpy_studio_pico_boot.py mpy_studio_pico_cdc.py mpy_studio_pico_start.py mpy_studio_pico_dbgref.py mpy_studio_pico_trace_pump.py usb/device/cdc.py 2026-10-07-rta-viewer-v5; do
             grep -Fq "$symbol" "$RUNNER_TEMP/frozen-rta-elf-strings.txt" || {
               echo "ERROR: linked ELF missing frozen module/pump $symbol"; exit 1;
             }
@@ -224,6 +228,11 @@ jobs:
             echo "rta_core_isolation_patch: 0024"
             echo "rta_transport_revision: 1"
             echo "rta_usb_feedback_patch: 0025"
+            echo "debug_cdc_tx_revision: 2"
+            echo "debug_cdc_tx_patch: 0027"
+            echo "pump_transport_revision: 2"
+            echo "pump_patched_blob: $(git hash-object "$HOME/micropython/ports/rp2/boards/${{ matrix.board }}/mpy_studio_frozen/mpy_studio_pico_trace_pump.py")"
+            echo "micropython_lib_commit: $(git -C "$HOME/micropython/lib/micropython-lib" rev-parse HEAD)"
             if [[ "${{ matrix.id }}" == pico2* ]]; then
               echo "rta_ring_revision: 1"
               echo "rta_ring_capacity: 32767"
@@ -240,7 +249,7 @@ jobs:
       - name: Upload test firmware
         uses: actions/upload-artifact@v4
         with:
-          name: integrated-${{ matrix.id }}-frozen-rta-burst-v1-UNVALIDATED
+          name: integrated-${{ matrix.id }}-frozen-rta-cdc-v2-UNVALIDATED
           path: out/
           if-no-files-found: error
           retention-days: 14

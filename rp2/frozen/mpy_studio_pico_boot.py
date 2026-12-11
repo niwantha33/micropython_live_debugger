@@ -10,12 +10,12 @@ import sys
 
 def configure_usb():
     import usb.device
-    from usb.device.cdc import CDCInterface
+    from mpy_studio_pico_cdc import DebugCDC
     import mpy_studio_pico_dbgref as dbgref
 
     # These are the buffers of the previously working Pico 2 W debugger.
     # Keep Pico settings independent from ESP32-S3's smaller CDC buffers.
-    dbg_cdc = CDCInterface(timeout=0, txbuf=4096, rxbuf=512)
+    dbg_cdc = DebugCDC(timeout=0, txbuf=4096, rxbuf=512)
     usb.device.get().init(dbg_cdc, builtin_driver=True)
     dbgref.cdc = dbg_cdc
 
