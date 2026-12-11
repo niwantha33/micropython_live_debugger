@@ -8,6 +8,7 @@ on:
       - fix/rp2-rta-usb-feedback
       - fix/rp2350-rta-burst-capacity
       - fix/rp2-rta-cdc-integrity
+      - fix/rp2040-rta-burst-capacity
     paths:
       - 'firmware/patches/**'
       - 'firmware/MICROPYTHON_REF'
@@ -170,6 +171,7 @@ jobs:
 
       - name: Verify debugger capabilities in compiled UF2
         run: |
+          set -euo pipefail
           UF2="$HOME/micropython/ports/rp2/build-${{ matrix.board }}/firmware.uf2"
           test -s "$UF2"
           # UF2's 256-byte block boundaries split QSTR strings; check the
@@ -187,13 +189,13 @@ jobs:
               echo "ERROR: linked ELF missing frozen module/pump $symbol"; exit 1;
             }
           done
+          for symbol in rta_ring_revision rta_ring_capacity rta_ring_reservation_peak; do
+            grep -Fxq "$symbol" "$RUNNER_TEMP/frozen-rta-elf-strings.txt"
+          done
           if [[ "${{ matrix.id }}" == pico2* ]]; then
-            for symbol in rta_ring_revision rta_ring_capacity rta_ring_reservation_peak; do
-              grep -Fxq "$symbol" "$RUNNER_TEMP/frozen-rta-elf-strings.txt"
-            done
             arm-none-eabi-nm -S "$ELF" | awk '$4 == "dbg_ring" && $2 == "00008000" { found=1 } END { exit !found }'
           else
-            arm-none-eabi-nm -S "$ELF" | awk '$4 == "dbg_ring" && $2 == "00001000" { found=1 } END { exit !found }'
+            arm-none-eabi-nm -S "$ELF" | awk '$4 == "dbg_ring" && $2 == "00004000" { found=1 } END { exit !found }'
           fi
           echo "Verified frozen CDC bootstrap, protocol-v5 pump and opt-in 0x07 RTA exports for ${{ matrix.board }}"
 
@@ -237,7 +239,8 @@ jobs:
               echo "rta_ring_revision: 1"
               echo "rta_ring_capacity: 32767"
             else
-              echo "rta_ring_capacity: 4095"
+              echo "rta_ring_revision: 1"
+              echo "rta_ring_capacity: 16383"
             fi
             echo "qualification: UNVALIDATED"
             echo "pump_protocol: 5"
@@ -249,7 +252,7 @@ jobs:
       - name: Upload test firmware
         uses: actions/upload-artifact@v4
         with:
-          name: integrated-${{ matrix.id }}-frozen-rta-cdc-v2-UNVALIDATED
+          name: integrated-${{ matrix.id }}-frozen-rta-cdc-v2-ring-UNVALIDATED
           path: out/
           if-no-files-found: error
           retention-days: 14
