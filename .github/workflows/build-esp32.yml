@@ -1,33 +1,46 @@
-name: Build ESP32-S3 debugger firmware
+name: Build ESP32-S3 and ESP32-C3 debugger candidates
 
 on:
+  push:
+    branches: [feat/esp32-s3-c3-rta-candidates]
   pull_request:
     paths:
       - 'firmware/patches/**'
       - 'firmware/MICROPYTHON_REF'
       - '.github/workflows/build-esp32.yml'
       - 'esp32/**'
+      - 'rp2/frozen/mpy_studio_pico_cdc.py'
   workflow_dispatch:
 
 concurrency:
-  group: esp32-s3-debugger-${{ github.event.pull_request.number || github.ref }}
+  group: esp32-debugger-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-esp32s3:
-    name: Build ESP32-S3 debugger
+  build:
+    name: Build ${{ matrix.board }} debugger candidate
     runs-on: ubuntu-latest
-
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: ESP32_GENERIC_S3
+            target: esp32s3
+            folder: ESP32S3
+            transport: serial-jtag-repl-plus-native-usb-debugger
+            ring: 32767
+          - board: ESP32_GENERIC_C3
+            target: esp32c3
+            folder: ESP32C3
+            transport: stock-repl-plus-uart1-debugger
+            ring: 16383
     steps:
-      - name: Checkout debugger source
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Load pinned MicroPython revision
         run: |
           MICROPYTHON_REF="$(tr -d '[:space:]' < firmware/MICROPYTHON_REF)"
           test -n "$MICROPYTHON_REF"
           echo "MICROPYTHON_REF=$MICROPYTHON_REF" >> "$GITHUB_ENV"
-
       - name: Clone pinned MicroPython
         run: |
           git clone https://github.com/micropython/micropython.git micropython
@@ -35,7 +48,6 @@ jobs:
           git checkout --detach "$MICROPYTHON_REF"
           git submodule update --init --recursive
           make -C mpy-cross
-
       - name: Apply debugger core patches
         run: |
           export MPY_DIR="$GITHUB_WORKSPACE/micropython"
@@ -43,102 +55,116 @@ jobs:
             echo ">> $p"
             bash "$p"
           done
-
-      - name: Test ESP32-S3 scope reply contracts
-        run: python3 -m unittest discover -s esp32/tests -v
-
-      - name: Install frozen ESP32-S3 debugger modules
+      - name: Test frozen debugger contracts
         run: |
-          BOARD_DIR="$GITHUB_WORKSPACE/micropython/ports/esp32/boards/ESP32_GENERIC_S3"
+          python3 -m unittest discover -s esp32/tests -v
+          python3 -m unittest discover -s rp2/tests -v
+          python3 -m py_compile esp32/frozen/*.py
+      - name: Install board-specific frozen debugger
+        env:
+          BOARD: ${{ matrix.board }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          BOARD_DIR="$GITHUB_WORKSPACE/micropython/ports/esp32/boards/$BOARD"
           STOCK_BOOT="$GITHUB_WORKSPACE/micropython/ports/esp32/modules/_boot.py"
           MAIN_C="$GITHUB_WORKSPACE/micropython/ports/esp32/main.c"
-          rm -rf "$BOARD_DIR/debugger_frozen"
           cp -R esp32/frozen "$BOARD_DIR/debugger_frozen"
-          cp esp32/manifest.py "$BOARD_DIR/manifest_debugger.py"
-
-          # Phase 1: descriptor setup before mp_usbd_init().
-          {
-            echo
-            echo "# MicroPython Studio USB descriptor bootstrap"
-            echo "import mpy_studio_boot"
-          } >> "$STOCK_BOOT"
-
-          # Phase 2: start the debugger thread only after TinyUSB is fully
-          # initialised. This preserves CDC0 raw REPL/file upload stability.
-          python - "$MAIN_C" <<'PY'
+          if [ "$TARGET" = esp32s3 ]; then
+            cp esp32/manifest.py "$BOARD_DIR/manifest_debugger.py"
+            cp rp2/frozen/mpy_studio_pico_cdc.py "$BOARD_DIR/debugger_frozen/mpy_studio_esp_cdc.py"
+            printf '\n# Studio native USB descriptor bootstrap\nimport mpy_studio_boot\n' >> "$STOCK_BOOT"
+          else
+            # C3 USB Serial/JTAG is fixed-function. Do not require TinyUSB packages.
+            rm "$BOARD_DIR/debugger_frozen/mpy_studio_boot.py" "$BOARD_DIR/debugger_frozen/mpy_studio_start.py"
+            printf '%s\n' 'include("$(PORT_DIR)/boards/manifest.py")' 'freeze("debugger_frozen")' > "$BOARD_DIR/manifest_debugger.py"
+          fi
+          python3 - "$MAIN_C" "$TARGET" <<'PY'
           import sys
           from pathlib import Path
-
           p = Path(sys.argv[1])
           text = p.read_text()
-          old = "    #if MICROPY_HW_ENABLE_USBDEV\n    mp_usbd_init();\n    #endif\n"
-          new = "    #if MICROPY_HW_ENABLE_USBDEV\n    mp_usbd_init();\n    pyexec_frozen_module(\"mpy_studio_start.py\", false);\n    #endif\n"
-          if text.count(old) != 1:
-              raise SystemExit("expected exactly one ESP32 mp_usbd_init startup block")
-          p.write_text(text.replace(old, new, 1))
+          anchor = "    #if MICROPY_HW_ENABLE_USBDEV\n    mp_usbd_init();\n    #endif\n"
+          if text.count(anchor) != 1:
+              raise SystemExit("expected one ESP32 mp_usbd_init startup block")
+          if sys.argv[2] == "esp32s3":
+              new = anchor.replace("    #endif", '    pyexec_frozen_module("mpy_studio_start.py", false);\n    #endif')
+          else:
+              # Start after forced-exit check; no TinyUSB dependency.
+              anchor = "    if (ret & PYEXEC_FORCED_EXIT) {\n        goto soft_reset_exit;\n    }\n"
+              if text.count(anchor) != 1:
+                  raise SystemExit("expected one ESP32 boot forced-exit check")
+              new = anchor + '    pyexec_frozen_module("mpy_studio_c3_start.py", false);\n'
+          p.write_text(text.replace(anchor, new, 1))
           PY
-
-      - name: Build MicroPython for ESP32-S3
+      - name: Build MicroPython
         uses: espressif/esp-idf-ci-action@v1
         with:
           esp_idf_version: v5.5.5
-          target: esp32s3
+          target: ${{ matrix.target }}
           path: micropython/ports/esp32
-          command: make BOARD=ESP32_GENERIC_S3 FROZEN_MANIFEST="$PWD/boards/ESP32_GENERIC_S3/manifest_debugger.py" submodules && make BOARD=ESP32_GENERIC_S3 FROZEN_MANIFEST="$PWD/boards/ESP32_GENERIC_S3/manifest_debugger.py" -j4
-
-      - name: Verify debugger API in ESP32-S3 image
+          command: make BOARD=${{ matrix.board }} FROZEN_MANIFEST="$PWD/boards/${{ matrix.board }}/manifest_debugger.py" submodules && make BOARD=${{ matrix.board }} FROZEN_MANIFEST="$PWD/boards/${{ matrix.board }}/manifest_debugger.py" -j4
+      - name: Verify linked debugger API and startup
+        env:
+          BOARD: ${{ matrix.board }}
+          TARGET: ${{ matrix.target }}
         run: |
-          BUILD="$GITHUB_WORKSPACE/micropython/ports/esp32/build-ESP32_GENERIC_S3"
+          set -euo pipefail
+          BUILD="$GITHUB_WORKSPACE/micropython/ports/esp32/build-$BOARD"
           test -s "$BUILD/firmware.bin"
           test -s "$BUILD/micropython.elf"
           strings -a "$BUILD/micropython.elf" > "$RUNNER_TEMP/esp32-elf-strings.txt"
-          for symbol in globals scope_step_revision rta_names_on step; do
+          for symbol in globals scope_step_revision rta_names_on step rta_on rta_off set_bp clear_bp rta_ring_capacity rta_ring_revision rta_ring_reservation_peak cdc_memory_barrier; do
             grep -Fxq "$symbol" "$RUNNER_TEMP/esp32-elf-strings.txt" || { echo "ERROR: missing dbg.$symbol"; exit 1; }
           done
-          strings -a "$BUILD/firmware.bin" | grep -Fxq 'rta_on' || { echo "ERROR: missing dbg.rta_on"; exit 1; }
-          strings -a "$BUILD/firmware.bin" | grep -Fxq 'rta_off' || { echo "ERROR: missing dbg.rta_off"; exit 1; }
-          strings -a "$BUILD/firmware.bin" | grep -Fxq 'set_bp' || { echo "ERROR: missing dbg.set_bp"; exit 1; }
-          strings -a "$BUILD/firmware.bin" | grep -Fxq 'clear_bp' || { echo "ERROR: missing dbg.clear_bp"; exit 1; }
-          strings -a "$BUILD/firmware.bin" | grep -Fq 'MicroPython Studio ESP32-S3 Debug' || { echo "ERROR: missing frozen native debugger bootstrap"; exit 1; }
-          strings -a "$BUILD/firmware.bin" | grep -Fq 'mpy_studio_start.py' || { echo "ERROR: missing late debugger-start hook"; exit 1; }
-          strings -a "$BUILD/firmware.bin" | grep -Fq 'usb-device-cdc' || true
-
-      - name: Stage ESP32-S3 test firmware
+          if [ "$TARGET" = esp32s3 ]; then
+            grep -Fq 'mpy_studio_esp_cdc.py' "$RUNNER_TEMP/esp32-elf-strings.txt"
+            grep -Fq 'mpy_studio_start.py' "$RUNNER_TEMP/esp32-elf-strings.txt"
+          else
+            grep -Fq 'mpy_studio_c3_start.py' "$RUNNER_TEMP/esp32-elf-strings.txt"
+            grep -Fq 'mpy_studio_c3_uart.py' "$RUNNER_TEMP/esp32-elf-strings.txt"
+          fi
+      - name: Stage board-specific test firmware
         env:
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
+          BOARD: ${{ matrix.board }}
+          TARGET: ${{ matrix.target }}
+          FOLDER: ${{ matrix.folder }}
+          TRANSPORT: ${{ matrix.transport }}
+          RING_CAPACITY: ${{ matrix.ring }}
         run: |
-          BUILD="$GITHUB_WORKSPACE/micropython/ports/esp32/build-ESP32_GENERIC_S3"
-          OUT="$GITHUB_WORKSPACE/out/ESP32S3"
-          mkdir -p "$OUT"
-          cp "$BUILD/firmware.bin" "$OUT/firmware_esp32s3.bin"
-          cp "$BUILD/micropython.uf2" "$OUT/micropython_esp32s3.uf2" 2>/dev/null || true
+          set -euo pipefail
+          BUILD="$GITHUB_WORKSPACE/micropython/ports/esp32/build-$BOARD"
+          OUT="$GITHUB_WORKSPACE/out/$FOLDER"
+          mkdir -p "$OUT/symbols"
+          cp "$BUILD/firmware.bin" "$OUT/firmware_$TARGET.bin"
+          cp "$BUILD/micropython.elf" "$OUT/symbols/micropython.elf"
           cp "$BUILD/bootloader/bootloader.bin" "$OUT/bootloader.bin"
           cp "$BUILD/partition_table/partition-table.bin" "$OUT/partition-table.bin"
           cp "$BUILD/micropython.bin" "$OUT/micropython.bin"
           cp esp32/README.md "$OUT/TESTING.md"
-          SHA256="$(sha256sum "$OUT/firmware_esp32s3.bin" | awk '{print $1}')"
+          if [ -f "$BUILD/flasher_args.json" ]; then cp "$BUILD/flasher_args.json" "$OUT/"; fi
           {
             echo "source_commit: $SOURCE_SHA"
             echo "source_branch: $SOURCE_BRANCH"
             echo "micropython_commit: $MICROPYTHON_REF"
             echo "esp_idf: v5.5.5"
-            echo "board: ESP32_GENERIC_S3"
-            echo "transport: serial-jtag-repl-plus-native-usb-debugger"
-            echo "usb_layout: SERIAL_JTAG=REPL_UPLOAD,NATIVE_CDC=DEBUGGER"
-            echo "studio_trace_pump_base_commit: a62aa231ee15bec41de0a8f9a7bdc89bbbaae975"
-            echo "esp32_trace_pump_blob: $(git hash-object esp32/frozen/mpy_studio_trace_pump.py)"
-            echo "built_at: $(date -u +%FT%TZ)"
-            echo "sha256: $SHA256"
+            echo "board: $BOARD"
+            echo "transport: $TRANSPORT"
+            echo "pump_protocol: 5"
+            echo "pump_transport_revision: 2"
+            echo "rta_ring_capacity: $RING_CAPACITY"
+            echo "sha256: $(sha256sum "$OUT/firmware_$TARGET.bin" | awk '{print $1}')"
             echo "scope_step_revision: 1"
-            echo "debug_api: set_bp,clear_bp,step,step_in,step_out,locals,globals,call_stack"
-            echo "rta_api: dbg.rta_on,dbg.rta_off"
+            echo "qualification: UNVALIDATED"
+            if [ "$TARGET" = esp32c3 ]; then
+              echo "uart_debug: UART1,921600,8N1,TX_GPIO4,RX_GPIO5"
+            fi
           } > "$OUT/VERSION.txt"
-
-      - name: Upload ESP32-S3 test firmware
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: debug-firmware-esp32s3-test
+          name: debug-firmware-${{ matrix.target }}-rta-v2-UNVALIDATED
           path: out/
           if-no-files-found: error
           retention-days: 14
