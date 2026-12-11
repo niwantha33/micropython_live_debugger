@@ -118,6 +118,9 @@ jobs:
           grep -q 'PUMP_PROTOCOL = 5' "$BOARD_DIR/mpy_studio_frozen/mpy_studio_pico_trace_pump.py"
           grep -q 'PUMP_BUILD = "2026-10-07-rta-viewer-v5"' "$BOARD_DIR/mpy_studio_frozen/mpy_studio_pico_trace_pump.py"
 
+          python3 rp2/prepare_debug_pump.py "$BOARD_DIR/mpy_studio_frozen/mpy_studio_pico_trace_pump.py"
+          python3 rp2/check_debug_pump.py "$BOARD_DIR/mpy_studio_frozen/mpy_studio_pico_trace_pump.py"
+
           # Keep the original board manifest (including Wi-Fi/BLE packages).
           # Plain Pico/Pico2 have no board-specific manifest: include stock one.
           if [ ! -e "$BOARD_DIR/manifest.py" ]; then
@@ -227,6 +230,8 @@ jobs:
             echo "rta_usb_feedback_patch: 0025"
             echo "debug_cdc_tx_revision: 2"
             echo "debug_cdc_tx_patch: 0027"
+            echo "pump_transport_revision: 2"
+            echo "pump_patched_blob: $(git hash-object "$HOME/micropython/ports/rp2/boards/${{ matrix.board }}/mpy_studio_frozen/mpy_studio_pico_trace_pump.py")"
             echo "micropython_lib_commit: $(git -C "$HOME/micropython/lib/micropython-lib" rev-parse HEAD)"
             if [[ "${{ matrix.id }}" == pico2* ]]; then
               echo "rta_ring_revision: 1"
