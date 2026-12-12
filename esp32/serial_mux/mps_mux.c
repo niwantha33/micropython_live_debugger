@@ -87,7 +87,10 @@ static void receive(mps_mux_t *s, uint32_t now, mps_mux_deliver_t deliver, void 
             fault(s); return;
         }
     } else if (ch == MPS_MUX_CONTROL) {
-        if (size != 1u || (data[0] != MPS_MUX_PING && data[0] != MPS_MUX_CLOSE)) {
+        const bool simple = size == 1u && (data[0] == MPS_MUX_PING || data[0] == MPS_MUX_CLOSE);
+        const bool credit = size == 4u && data[0] == MPS_MUX_CREDIT &&
+            (data[1] == MPS_MUX_REPL || data[1] == MPS_MUX_DEBUG) && (data[2] || data[3]);
+        if (!simple && !credit) {
             fault(s); return;
         }
     } else if (ch == MPS_MUX_RTA || size == 0u) {

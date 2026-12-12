@@ -80,6 +80,12 @@ void mps_mux_dbg_abort(void) {
             "            break\n        # CDCInterface")
     replace(pump, "        while len(cmd_buf) >= 3 and cmd_buf[0] == 0xAA:",
             "        while cdc.is_open() and len(cmd_buf) >= 3 and cmd_buf[0] == 0xAA:")
+    # Limit each RTA burst to two wire frames. Control is serviced before
+    # every native frame and debugger commands run between drain bursts.
+    replace(pump, "    drain_limit = 16 if trace_room is not None else 8",
+            "    drain_limit = 2")
+    replace(pump, "    chunk_size = 512 if trace_room is not None else 256",
+            "    chunk_size = 112")
     # A frame already being processed might have yielded the GIL during an
     # import or evaluation. Re-clear native debugger state after pump exit.
     replace(pump, "\n\ndef start():", "\n    _running = False\n\n\ndef start():")

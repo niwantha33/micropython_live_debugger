@@ -18,7 +18,7 @@ typedef enum {
 typedef enum {
     MPS_MUX_CONTROL, MPS_MUX_REPL, MPS_MUX_DEBUG, MPS_MUX_RTA
 } mps_mux_channel_t;
-enum { MPS_MUX_HELLO = 1, MPS_MUX_PING = 2, MPS_MUX_CLOSE = 3 };
+enum { MPS_MUX_HELLO = 1, MPS_MUX_PING = 2, MPS_MUX_CLOSE = 3, MPS_MUX_CREDIT = 4, MPS_MUX_ACK = 5 };
 typedef bool (*mps_mux_deliver_t)(void *, uint8_t, const uint8_t *, size_t);
 typedef struct {
     mps_mux_state_t state;
