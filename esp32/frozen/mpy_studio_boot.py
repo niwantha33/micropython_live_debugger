@@ -24,12 +24,10 @@ def _esp32_tasks():
 
 def configure_usb():
     import usb.device
-    from usb.device.cdc import CDCInterface
+    from mpy_studio_esp_cdc import DebugCDC
 
-    # Keep the Python CDC buffers small on ESP32-S3. usb-device's Buffer
-    # implementation briefly disables IRQs while compacting data; very large
-    # buffers can turn that into an interrupt-watchdog problem under RTA load.
-    dbg_cdc = CDCInterface(timeout=0, txbuf=256, rxbuf=256)
+    # Use the stable cross-core TX queue; retain a bounded buffer and stock RX.
+    dbg_cdc = DebugCDC(timeout=0, txbuf=1024, rxbuf=256)
 
     # The reliable ESP32-S3 REPL/upload path is the separate USB-Serial/JTAG
     # interface. Keep native TinyUSB dedicated to the debugger during hardware
