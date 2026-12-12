@@ -39,6 +39,9 @@ jobs:
           for p in firmware/patches/0*.sh; do bash "$p"; done
           python3 esp32/serial_mux/install_port.py micropython --target "${{ matrix.target }}"
           python3 esp32/serial_mux/install_debugger.py micropython --target "${{ matrix.target }}"
+          if [ "${{ matrix.target }}" = esp32c3 ]; then
+            python3 esp32/serial_mux/install_c3_candidate_boot.py micropython
+          fi
       - name: Compile isolated debugger candidate
         uses: espressif/esp-idf-ci-action@v1
         with:
@@ -54,6 +57,12 @@ jobs:
         run: |
           set -euo pipefail
           BUILD="micropython/ports/esp32/build-$BOARD"
+          if [ "$TARGET" = esp32c3 ]; then
+            grep -Fx "CONFIG_ESPTOOLPY_FLASHFREQ_40M=y" "$BUILD/sdkconfig"
+            grep -Fx "CONFIG_ESPTOOLPY_FLASHMODE_DIO=y" "$BUILD/sdkconfig"
+            grep -Fx "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y" "$BUILD/sdkconfig"
+            test -s "$BUILD/flasher_args.json"
+          fi
           readelf -sW "$BUILD/micropython.elf" > symbols.txt
           for sym in mps_serial_mux_module mps_mux_port_service mps_mux_encode mp_module_dbg mps_mux_dbg_abort; do
             grep -E "[[:space:]]$sym$" symbols.txt
@@ -72,6 +81,12 @@ jobs:
             echo "micropython_commit: $(git -C micropython rev-parse HEAD)"
             echo "board: $BOARD"
             echo "physical_transport: $PHYSICAL"
+            if [ "$TARGET" = esp32c3 ]; then
+              echo "flash_frequency: 40m"
+              echo "flash_mode: dio"
+              echo "flash_size: 4MB"
+              echo "user_startup: enabled"
+            fi
             echo "serial_wire_revision: 1"
             echo "serial_credit_revision: 2"
             echo "pump_protocol: 5"
