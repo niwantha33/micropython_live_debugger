@@ -1,0 +1,88 @@
+name: Build ESP32 shared serial live-debugger candidates
+on:
+  push:
+    branches: [feat/esp32-serial-mux-debugger]
+  pull_request:
+    paths:
+      - 'esp32/serial_mux/**'
+      - '.github/workflows/build-esp32-serial-debugger.yml'
+      - 'firmware/patches/**'
+      - 'esp32/frozen/mpy_studio_mux*.py'
+      - 'esp32/tests/test_serial_mux*.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: esp32c3
+            board: ESP32_GENERIC_C3
+            physical: usb-serial-jtag
+          - target: esp32
+            board: ESP32_GENERIC
+            physical: uart0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone exact upstream
+        run: |
+          set -euo pipefail
+          git clone https://github.com/micropython/micropython.git micropython
+          git -C micropython checkout --detach "$(tr -d '[:space:]' < firmware/MICROPYTHON_REF)"
+          git -C micropython submodule update --init --recursive
+          make -C micropython/mpy-cross
+          python3 -m unittest discover -s esp32/tests -p 'test_serial_mux*.py' -v
+          export MPY_DIR="$GITHUB_WORKSPACE/micropython"
+          for p in firmware/patches/0*.sh; do bash "$p"; done
+          python3 esp32/serial_mux/install_port.py micropython --target "${{ matrix.target }}"
+          python3 esp32/serial_mux/install_debugger.py micropython --target "${{ matrix.target }}"
+      - name: Compile isolated debugger candidate
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.5
+          target: ${{ matrix.target }}
+          path: micropython/ports/esp32
+          command: make BOARD=${{ matrix.board }} FROZEN_MANIFEST="$PWD/boards/${{ matrix.board }}/manifest_debugger.py" submodules && make BOARD=${{ matrix.board }} FROZEN_MANIFEST="$PWD/boards/${{ matrix.board }}/manifest_debugger.py" -j4
+      - name: Verify native API and stage test-only artifact
+        env:
+          BOARD: ${{ matrix.board }}
+          TARGET: ${{ matrix.target }}
+          PHYSICAL: ${{ matrix.physical }}
+        run: |
+          set -euo pipefail
+          BUILD="micropython/ports/esp32/build-$BOARD"
+          readelf -sW "$BUILD/micropython.elf" > symbols.txt
+          for sym in mps_serial_mux_module mps_mux_port_service mps_mux_encode mp_module_dbg mps_mux_dbg_abort; do
+            grep -E "[[:space:]]$sym$" symbols.txt
+          done
+          awk '$NF=="dbg_ring" && $3==16384 {ok=1} END {exit !ok}' symbols.txt
+          strings -a "$BUILD/micropython.elf" > strings.txt
+          for name in mpy_studio_mux_start.py mpy_studio_mux_debug.py mpy_studio_trace_pump.py; do grep -Fq "$name" strings.txt; done
+          mkdir -p out
+          cp "$BUILD/firmware.bin" "out/firmware_$TARGET-serial-debugger.bin"
+          cp "$BUILD/sdkconfig" out/
+          cp "$BUILD/micropython.elf" out/
+          if [ -f "$BUILD/flasher_args.json" ]; then cp "$BUILD/flasher_args.json" out/; fi
+          cp esp32/SERIAL_MUX_DEBUGGER.md out/TESTING.md
+          {
+            echo "source_commit: $(git rev-parse HEAD)"
+            echo "micropython_commit: $(git -C micropython rev-parse HEAD)"
+            echo "board: $BOARD"
+            echo "physical_transport: $PHYSICAL"
+            echo "serial_wire_revision: 1"
+            echo "pump_protocol: 5"
+            echo "rta_ring_capacity: 16383"
+            echo "debug_stream_channel: 2"
+            echo "transport_completion: UNVERIFIED"
+            echo "qualification: UNVALIDATED_SHARED_SERIAL_DEBUGGER"
+            echo "sha256: $(sha256sum "out/firmware_$TARGET-serial-debugger.bin" | cut -d' ' -f1)"
+          } > out/VERSION.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: serial-debugger-${{ matrix.target }}-UNVALIDATED
+          path: out/
+          if-no-files-found: error
+          retention-days: 14

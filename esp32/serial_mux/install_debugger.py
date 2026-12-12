@@ -79,9 +79,7 @@ void mps_mux_dbg_abort(void) {
     # A frame already being processed might have yielded the GIL during an
     # import or evaluation. Re-clear native debugger state after pump exit.
     replace(pump, "\n\ndef start():", "\n    _running = False\n\n\ndef start():")
-    main = port / "main.c"
-    anchor = "    if (ret & PYEXEC_FORCED_EXIT) {\n        goto soft_reset_exit;\n    }\n"
-    replace(main, anchor, anchor + '    pyexec_frozen_module("mpy_studio_mux_start.py", false);\n')
+    # Host imports the frozen start module only after HELLO. No boot hook.
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
