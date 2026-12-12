@@ -13,6 +13,9 @@ class DebugMux:
     def terminal(self):
         return self.native.state() in (3, 4)
 
+    def trace_room(self):
+        return self.native.trace_room()
+
     def read(self, size):
         return self.native.read_debug(min(size, 112))
 

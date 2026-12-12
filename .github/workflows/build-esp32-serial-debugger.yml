@@ -1,7 +1,7 @@
 name: Build ESP32 shared serial live-debugger candidates
 on:
   push:
-    branches: [feat/esp32-serial-mux-debugger]
+    branches: [feat/esp32-serial-mux-debugger, feat/serial-mux-credit-v2]
   pull_request:
     paths:
       - 'esp32/serial_mux/**'
@@ -73,6 +73,7 @@ jobs:
             echo "board: $BOARD"
             echo "physical_transport: $PHYSICAL"
             echo "serial_wire_revision: 1"
+            echo "serial_credit_revision: 2"
             echo "pump_protocol: 5"
             echo "rta_ring_capacity: 16383"
             echo "debug_stream_channel: 2"

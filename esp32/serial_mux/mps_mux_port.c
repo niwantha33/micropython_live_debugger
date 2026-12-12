@@ -23,6 +23,10 @@ volatile bool mps_mux_port_owned;
 volatile bool mps_mux_rx_overflow;
 static mps_mux_t session;
 static uint16_t tx_seq[4];
+/* Credits measure decoded payload bytes, not encoded wire bytes. */
+static uint32_t tx_credit[4], rx_credit[4], returned[4];
+static uint32_t tx_payload[4], rx_payload[4], credit_waits;
+static const uint32_t rx_capacity[4] = {0, 1024, 512, 0};
 static uint8_t repl_data[1025], debug_data[513];
 static ringbuf_t repl = {repl_data, sizeof(repl_data), 0, 0};
 static ringbuf_t debug = {debug_data, sizeof(debug_data), 0, 0};
@@ -64,22 +68,48 @@ static void latch_fault(void) {
     cleanup_terminal();
 }
 
+static bool grant(uint8_t ch, uint32_t n) {
+    if (!n || n > 65535u || rx_credit[ch] + n > rx_capacity[ch]) return false;
+    uint8_t msg[4] = {MPS_MUX_CREDIT, ch, (uint8_t)n, (uint8_t)(n >> 8)};
+    if (!send_frame(MPS_MUX_CONTROL, msg, sizeof(msg))) return false;
+    rx_credit[ch] += n;
+    return true;
+}
+
 static bool deliver(void *arg, uint8_t ch, const uint8_t *data, size_t n) {
     (void)arg;
     if (ch == MPS_MUX_CONTROL) {
-        /* Echo HELLO/nonce, PING, CLOSE as acknowledgements. */
-        return send_frame(ch, data, n);
+        if (data[0] == MPS_MUX_CREDIT) {
+            uint8_t target = data[1];
+            uint32_t amount = (uint32_t)data[2] | ((uint32_t)data[3] << 8);
+            if (tx_credit[target] + amount > 65535u) return false;
+            tx_credit[target] += amount;
+        }
+        /* Echo every control request. HELLO advertises initial RX capacity. */
+        if (!send_frame(ch, data, n)) return false;
+        if (data[0] == MPS_MUX_HELLO) {
+            return grant(MPS_MUX_REPL, rx_capacity[MPS_MUX_REPL]) &&
+                   grant(MPS_MUX_DEBUG, rx_capacity[MPS_MUX_DEBUG]);
+        }
+        return true;
     }
     ringbuf_t *q = ch == MPS_MUX_REPL ? &repl : &debug;
-    if (ringbuf_free(q) < n) return false;
+    if (ringbuf_free(q) < n || rx_credit[ch] < n) return false;
+    rx_credit[ch] -= n;
+    rx_payload[ch] += n;
     for (size_t i = 0; i < n; ++i) {
         if (ch == MPS_MUX_REPL && data[i] == mp_interrupt_char) {
             mp_sched_keyboard_interrupt();
+            ++returned[ch];
         } else {
             (void)ringbuf_put(q, data[i]);
         }
     }
-    return true;
+    /* Acknowledge physical ingress only after whole-frame admission.
+       Host sends no second frame until this acknowledgement. */
+    uint16_t seq = session.expected_rx[ch];
+    uint8_t ack[4] = {MPS_MUX_ACK, ch, (uint8_t)seq, (uint8_t)(seq >> 8)};
+    return send_frame(MPS_MUX_CONTROL, ack, sizeof(ack));
 }
 
 void mps_mux_port_service(void) {
@@ -103,13 +133,23 @@ void mps_mux_port_service(void) {
         cleanup_terminal();
     } else if (session.state == MPS_MUX_ACTIVE) {
         mps_mux_port_debug_active = true;
+        /* Return consumed credit in batches, or when a queue becomes empty. */
+        for (uint8_t ch = MPS_MUX_REPL; ch <= MPS_MUX_DEBUG; ++ch) {
+            ringbuf_t *q = ch == MPS_MUX_REPL ? &repl : &debug;
+            if (returned[ch] && (returned[ch] >= MPS_MUX_MAX_PAYLOAD || !ringbuf_avail(q))) {
+                if (!grant(ch, returned[ch])) { latch_fault(); break; }
+                returned[ch] = 0;
+            }
+        }
     }
     servicing = false;
 }
 
 int mps_mux_port_repl_get(void) {
     mps_mux_port_service();
-    return session.state == MPS_MUX_ACTIVE ? ringbuf_get(&repl) : -1;
+    int b = session.state == MPS_MUX_ACTIVE ? ringbuf_get(&repl) : -1;
+    if (b >= 0) ++returned[MPS_MUX_REPL];
+    return b;
 }
 
 bool mps_mux_port_repl_ready(void) {
@@ -124,10 +164,23 @@ static size_t send_data(uint8_t ch, const uint8_t *data, size_t len) {
         if (session.state != MPS_MUX_ACTIVE) break;
         size_t n = len - done;
         if (n > MPS_MUX_MAX_PAYLOAD) n = MPS_MUX_MAX_PAYLOAD;
+        /* Service control between bounded frames, and wait without holding
+           the GIL if the peer has no receive credit. */
+        uint32_t start = (uint32_t)mp_hal_ticks_ms();
+        while (session.state == MPS_MUX_ACTIVE && tx_credit[ch] == 0) {
+            ++credit_waits;
+            if ((uint32_t)mp_hal_ticks_ms() - start >= 1800u) { latch_fault(); break; }
+            mp_hal_delay_ms(1);
+            mps_mux_port_service();
+        }
+        if (session.state != MPS_MUX_ACTIVE) break;
+        if (n > tx_credit[ch]) n = tx_credit[ch];
         if (!send_frame(ch, data + done, n)) {
             latch_fault();
             break;
         }
+        tx_credit[ch] -= n;
+        tx_payload[ch] += n;
         done += n;
     }
     return done;
@@ -152,6 +205,12 @@ static mp_obj_t mux_arm(mp_obj_t nonce_in) {
     }
     mps_mux_reset(&session);
     memset(tx_seq, 0, sizeof(tx_seq));
+    memset(tx_credit, 0, sizeof(tx_credit));
+    memset(rx_credit, 0, sizeof(rx_credit));
+    memset(returned, 0, sizeof(returned));
+    memset(tx_payload, 0, sizeof(tx_payload));
+    memset(rx_payload, 0, sizeof(rx_payload));
+    credit_waits = 0;
     ringbuf_reset(&repl);
     ringbuf_reset(&debug);
     mps_mux_rx_overflow = false;
@@ -162,7 +221,7 @@ static mp_obj_t mux_arm(mp_obj_t nonce_in) {
     }
     mps_mux_port_owned = true;
     /* Publish raw marker only AFTER physical RX ownership. */
-    static const char marker[] = "MPS-MUX-ARMED\r\n";
+    static const char marker[] = "MPS-MUX-CREDIT2\r\n";
     #if MICROPY_HW_ESP_USB_SERIAL_JTAG
     size_t marker_sent = usb_serial_jtag_tx_strn(marker, sizeof(marker) - 1);
     #else
@@ -194,6 +253,7 @@ static mp_obj_t mux_read_debug(mp_obj_t count_in) {
             int b = ringbuf_get(&debug);
             if (b < 0) break;
             buf[used++] = (uint8_t)b;
+            ++returned[MPS_MUX_DEBUG];
         }
     }
     return mp_obj_new_bytes(buf, used);
@@ -223,7 +283,32 @@ static mp_obj_t mux_abort(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(mux_abort_obj, mux_abort);
 
+static mp_obj_t mux_trace_room(void) {
+    mps_mux_port_service();
+    uint32_t credit = tx_credit[MPS_MUX_DEBUG];
+    /* Keep at least 256 payload bytes for ordered debugger replies. */
+    return MP_OBJ_NEW_SMALL_INT(session.state == MPS_MUX_ACTIVE && credit > 256u ?
+        (credit - 256u > MPS_MUX_MAX_PAYLOAD ? MPS_MUX_MAX_PAYLOAD : credit - 256u) : 0);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(mux_trace_room_obj, mux_trace_room);
+
+static mp_obj_t mux_credit_snapshot(void) {
+    mp_obj_t v[7] = {
+        mp_obj_new_int_from_uint(tx_payload[MPS_MUX_REPL]),
+        mp_obj_new_int_from_uint(tx_payload[MPS_MUX_DEBUG]),
+        mp_obj_new_int_from_uint(rx_payload[MPS_MUX_REPL]),
+        mp_obj_new_int_from_uint(rx_payload[MPS_MUX_DEBUG]),
+        mp_obj_new_int_from_uint(tx_credit[MPS_MUX_REPL]),
+        mp_obj_new_int_from_uint(tx_credit[MPS_MUX_DEBUG]),
+        mp_obj_new_int_from_uint(credit_waits),
+    };
+    return mp_obj_new_tuple(7, v);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(mux_credit_snapshot_obj, mux_credit_snapshot);
+
 static const mp_rom_map_elem_t mux_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR_trace_room), MP_ROM_PTR(&mux_trace_room_obj) },
+    { MP_ROM_QSTR(MP_QSTR_credit_snapshot), MP_ROM_PTR(&mux_credit_snapshot_obj) },
     { MP_ROM_QSTR(MP_QSTR_abort), MP_ROM_PTR(&mux_abort_obj) },
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_mps_serial_mux) },
     { MP_ROM_QSTR(MP_QSTR_arm), MP_ROM_PTR(&mux_arm_obj) },
