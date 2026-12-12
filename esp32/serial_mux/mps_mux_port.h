@@ -9,6 +9,7 @@
  * Session/parser/queues are exclusively task-context under MicroPython GIL. */
 extern volatile bool mps_mux_port_owned;
 extern volatile bool mps_mux_rx_overflow;
+extern volatile bool mps_mux_port_debug_active;
 void mps_mux_port_service(void);
 int mps_mux_port_repl_get(void);
 bool mps_mux_port_repl_ready(void);

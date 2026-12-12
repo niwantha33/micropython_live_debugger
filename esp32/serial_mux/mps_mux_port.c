@@ -8,6 +8,9 @@
 #include "usb_serial_jtag.h"
 #include "mps_mux.h"
 #include "mps_mux_port.h"
+#ifdef MPS_MUX_WITH_DEBUGGER
+extern void mps_mux_dbg_abort(void);
+#endif
 
 #if !MICROPY_PY_THREAD_GIL
 #error "Serial mux port requires the ESP32 VM GIL"
@@ -24,6 +27,8 @@ static uint8_t repl_data[1025], debug_data[513];
 static ringbuf_t repl = {repl_data, sizeof(repl_data), 0, 0};
 static ringbuf_t debug = {debug_data, sizeof(debug_data), 0, 0};
 static bool servicing;
+static bool terminal_cleaned;
+volatile bool mps_mux_port_debug_active;
 
 /* Called under GIL. Do not use mp_hal_stdout_tx_strn here (recursion).
  * Return the number admitted to the physical driver, not host receipt. */
@@ -41,11 +46,22 @@ static bool send_frame(uint8_t ch, const uint8_t *data, size_t n) {
     return true;
 }
 
+static void cleanup_terminal(void) {
+    mps_mux_port_debug_active = false;
+    if (!terminal_cleaned) {
+        terminal_cleaned = true;
+        #ifdef MPS_MUX_WITH_DEBUGGER
+        mps_mux_dbg_abort();
+        #endif
+    }
+    ringbuf_reset(&repl);
+    ringbuf_reset(&debug);
+}
+
 static void latch_fault(void) {
     if (session.state != MPS_MUX_FAULT) ++session.errors;
     session.state = MPS_MUX_FAULT;
-    ringbuf_reset(&repl);
-    ringbuf_reset(&debug);
+    cleanup_terminal();
 }
 
 static bool deliver(void *arg, uint8_t ch, const uint8_t *data, size_t n) {
@@ -84,8 +100,9 @@ void mps_mux_port_service(void) {
         mps_mux_feed(&session, &byte, 1, now, deliver, NULL);
     }
     if (session.state == MPS_MUX_CLOSED || session.state == MPS_MUX_FAULT) {
-        ringbuf_reset(&repl);
-        ringbuf_reset(&debug);
+        cleanup_terminal();
+    } else if (session.state == MPS_MUX_ACTIVE) {
+        mps_mux_port_debug_active = true;
     }
     servicing = false;
 }
@@ -138,12 +155,20 @@ static mp_obj_t mux_arm(mp_obj_t nonce_in) {
     ringbuf_reset(&repl);
     ringbuf_reset(&debug);
     mps_mux_rx_overflow = false;
+    terminal_cleaned = false;
+    mps_mux_port_debug_active = false;
     if (!mps_mux_arm(&session, nonce.buf, (uint32_t)mp_hal_ticks_ms())) {
         mp_raise_ValueError(MP_ERROR_TEXT("mux arm failed"));
     }
     mps_mux_port_owned = true;
-    /* Host sends HELLO after receiving the raw entry marker, before timeout.
-       The final REPL result and prompt are framed after handshake success. */
+    /* Publish raw marker only AFTER physical RX ownership. */
+    static const char marker[] = "MPS-MUX-ARMED\r\n";
+    #if MICROPY_HW_ESP_USB_SERIAL_JTAG
+    size_t marker_sent = usb_serial_jtag_tx_strn(marker, sizeof(marker) - 1);
+    #else
+    size_t marker_sent = (size_t)uart_stdout_tx_strn(marker, sizeof(marker) - 1);
+    #endif
+    if (marker_sent != sizeof(marker) - 1) latch_fault();
     while (session.state == MPS_MUX_ARMED) {
         mps_mux_port_service();
         mp_hal_delay_ms(1);
@@ -187,7 +212,19 @@ static mp_obj_t mux_errors(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(mux_errors_obj, mux_errors);
 
+static mp_obj_t mux_abort(void) {
+    if (mps_mux_port_owned) {
+        if (session.state != MPS_MUX_CLOSED && session.state != MPS_MUX_FAULT) latch_fault();
+        #ifdef MPS_MUX_WITH_DEBUGGER
+        mps_mux_dbg_abort();
+        #endif
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(mux_abort_obj, mux_abort);
+
 static const mp_rom_map_elem_t mux_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR_abort), MP_ROM_PTR(&mux_abort_obj) },
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_mps_serial_mux) },
     { MP_ROM_QSTR(MP_QSTR_arm), MP_ROM_PTR(&mux_arm_obj) },
     { MP_ROM_QSTR(MP_QSTR_state), MP_ROM_PTR(&mux_state_obj) },
