@@ -1,0 +1,203 @@
+/* SPDX-License-Identifier: MIT */
+#include "py/runtime.h"
+#include "py/mphal.h"
+#include "py/mpthread.h"
+#include "py/objstr.h"
+#include <string.h>
+#include "uart.h"
+#include "usb_serial_jtag.h"
+#include "mps_mux.h"
+#include "mps_mux_port.h"
+
+#if !MICROPY_PY_THREAD_GIL
+#error "Serial mux port requires the ESP32 VM GIL"
+#endif
+#if (MICROPY_HW_ESP_USB_SERIAL_JTAG + MICROPY_HW_ENABLE_UART_REPL) != 1 || MICROPY_HW_USB_CDC
+#error "Serial mux candidate requires exactly one physical serial REPL"
+#endif
+
+volatile bool mps_mux_port_owned;
+volatile bool mps_mux_rx_overflow;
+static mps_mux_t session;
+static uint16_t tx_seq[4];
+static uint8_t repl_data[1025], debug_data[513];
+static ringbuf_t repl = {repl_data, sizeof(repl_data), 0, 0};
+static ringbuf_t debug = {debug_data, sizeof(debug_data), 0, 0};
+static bool servicing;
+
+/* Called under GIL. Do not use mp_hal_stdout_tx_strn here (recursion).
+ * Return the number admitted to the physical driver, not host receipt. */
+static bool send_frame(uint8_t ch, const uint8_t *data, size_t n) {
+    uint8_t wire[MPS_MUX_WIRE_MAX];
+    size_t count = mps_mux_encode(ch, tx_seq[ch], data, n, wire);
+    if (!count) return false;
+    #if MICROPY_HW_ESP_USB_SERIAL_JTAG
+    size_t sent = usb_serial_jtag_tx_strn((const char *)wire, count);
+    #else
+    size_t sent = (size_t)uart_stdout_tx_strn((const char *)wire, count);
+    #endif
+    if (sent != count) return false;
+    ++tx_seq[ch];
+    return true;
+}
+
+static void latch_fault(void) {
+    if (session.state != MPS_MUX_FAULT) ++session.errors;
+    session.state = MPS_MUX_FAULT;
+    ringbuf_reset(&repl);
+    ringbuf_reset(&debug);
+}
+
+static bool deliver(void *arg, uint8_t ch, const uint8_t *data, size_t n) {
+    (void)arg;
+    if (ch == MPS_MUX_CONTROL) {
+        /* Echo HELLO/nonce, PING, CLOSE as acknowledgements. */
+        return send_frame(ch, data, n);
+    }
+    ringbuf_t *q = ch == MPS_MUX_REPL ? &repl : &debug;
+    if (ringbuf_free(q) < n) return false;
+    for (size_t i = 0; i < n; ++i) {
+        if (ch == MPS_MUX_REPL && data[i] == mp_interrupt_char) {
+            mp_sched_keyboard_interrupt();
+        } else {
+            (void)ringbuf_put(q, data[i]);
+        }
+    }
+    return true;
+}
+
+void mps_mux_port_service(void) {
+    if (!mps_mux_port_owned || servicing) return;
+    servicing = true;
+    #if MICROPY_HW_ESP_USB_SERIAL_JTAG
+    usb_serial_jtag_poll_rx();
+    #endif
+    uint32_t now = (uint32_t)mp_hal_ticks_ms();
+    if (mps_mux_rx_overflow) latch_fault();
+    mps_mux_poll(&session, now);
+    /* Bound work per poll; physical ring is the sole ingress queue.
+       CLOSED/FAULT bytes are consumed and discarded, never raw Python. */
+    for (size_t i = 0; i < 256; ++i) {
+        int b = ringbuf_get(&stdin_ringbuf);
+        if (b < 0) break;
+        uint8_t byte = (uint8_t)b;
+        mps_mux_feed(&session, &byte, 1, now, deliver, NULL);
+    }
+    if (session.state == MPS_MUX_CLOSED || session.state == MPS_MUX_FAULT) {
+        ringbuf_reset(&repl);
+        ringbuf_reset(&debug);
+    }
+    servicing = false;
+}
+
+int mps_mux_port_repl_get(void) {
+    mps_mux_port_service();
+    return session.state == MPS_MUX_ACTIVE ? ringbuf_get(&repl) : -1;
+}
+
+bool mps_mux_port_repl_ready(void) {
+    mps_mux_port_service();
+    return session.state == MPS_MUX_ACTIVE && ringbuf_avail(&repl) != 0;
+}
+
+static size_t send_data(uint8_t ch, const uint8_t *data, size_t len) {
+    size_t done = 0;
+    while (done < len) {
+        mps_mux_port_service();
+        if (session.state != MPS_MUX_ACTIVE) break;
+        size_t n = len - done;
+        if (n > MPS_MUX_MAX_PAYLOAD) n = MPS_MUX_MAX_PAYLOAD;
+        if (!send_frame(ch, data + done, n)) {
+            latch_fault();
+            break;
+        }
+        done += n;
+    }
+    return done;
+}
+
+size_t mps_mux_port_repl_write(const char *data, size_t len) {
+    return send_data(MPS_MUX_REPL, (const uint8_t *)data, len);
+}
+
+void mps_mux_port_soft_reset(void) {
+    /* Do not open raw REPL while old framed input may still be in flight.
+       A hardware reset is the recovery boundary for this candidate. */
+    if (mps_mux_port_owned) latch_fault();
+}
+
+static mp_obj_t mux_arm(mp_obj_t nonce_in) {
+    mp_buffer_info_t nonce;
+    mp_get_buffer_raise(nonce_in, &nonce, MP_BUFFER_READ);
+    if (nonce.len != MPS_MUX_NONCE_SIZE || !mp_thread_is_main_thread() ||
+        mps_mux_port_owned || ringbuf_avail(&stdin_ringbuf)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("mux arm requires idle main REPL and 16-byte nonce"));
+    }
+    mps_mux_reset(&session);
+    memset(tx_seq, 0, sizeof(tx_seq));
+    ringbuf_reset(&repl);
+    ringbuf_reset(&debug);
+    mps_mux_rx_overflow = false;
+    if (!mps_mux_arm(&session, nonce.buf, (uint32_t)mp_hal_ticks_ms())) {
+        mp_raise_ValueError(MP_ERROR_TEXT("mux arm failed"));
+    }
+    mps_mux_port_owned = true;
+    /* Host sends HELLO after receiving the raw entry marker, before timeout.
+       The final REPL result and prompt are framed after handshake success. */
+    while (session.state == MPS_MUX_ARMED) {
+        mps_mux_port_service();
+        mp_hal_delay_ms(1);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(mux_arm_obj, mux_arm);
+
+static mp_obj_t mux_state(void) {
+    mps_mux_port_service();
+    return MP_OBJ_NEW_SMALL_INT(session.state);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(mux_state_obj, mux_state);
+
+static mp_obj_t mux_read_debug(mp_obj_t count_in) {
+    mp_int_t n = mp_obj_get_int(count_in);
+    if (n < 0 || n > MPS_MUX_MAX_PAYLOAD) mp_raise_ValueError(MP_ERROR_TEXT("mux read length"));
+    mps_mux_port_service();
+    uint8_t buf[MPS_MUX_MAX_PAYLOAD];
+    size_t used = 0;
+    if (session.state == MPS_MUX_ACTIVE) {
+        while (used < (size_t)n) {
+            int b = ringbuf_get(&debug);
+            if (b < 0) break;
+            buf[used++] = (uint8_t)b;
+        }
+    }
+    return mp_obj_new_bytes(buf, used);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(mux_read_debug_obj, mux_read_debug);
+
+static mp_obj_t mux_write_debug(mp_obj_t data_in) {
+    mp_buffer_info_t data;
+    mp_get_buffer_raise(data_in, &data, MP_BUFFER_READ);
+    return mp_obj_new_int_from_uint(send_data(MPS_MUX_DEBUG, data.buf, data.len));
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(mux_write_debug_obj, mux_write_debug);
+
+static mp_obj_t mux_errors(void) {
+    return mp_obj_new_int_from_uint(session.errors);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(mux_errors_obj, mux_errors);
+
+static const mp_rom_map_elem_t mux_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_mps_serial_mux) },
+    { MP_ROM_QSTR(MP_QSTR_arm), MP_ROM_PTR(&mux_arm_obj) },
+    { MP_ROM_QSTR(MP_QSTR_state), MP_ROM_PTR(&mux_state_obj) },
+    { MP_ROM_QSTR(MP_QSTR_read_debug), MP_ROM_PTR(&mux_read_debug_obj) },
+    { MP_ROM_QSTR(MP_QSTR_write_debug), MP_ROM_PTR(&mux_write_debug_obj) },
+    { MP_ROM_QSTR(MP_QSTR_errors), MP_ROM_PTR(&mux_errors_obj) },
+};
+static MP_DEFINE_CONST_DICT(mux_globals, mux_globals_table);
+const mp_obj_module_t mps_serial_mux_module = {
+    .base = { &mp_type_module },
+    .globals = (mp_obj_dict_t *)&mux_globals,
+};
+MP_REGISTER_MODULE(MP_QSTR_mps_serial_mux, mps_serial_mux_module);
