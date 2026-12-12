@@ -12,6 +12,20 @@ def install(root):
     with config.open("a") as out:
         out.write("\n# C3 shared-serial HIL baseline\nCONFIG_ESPTOOLPY_FLASHFREQ_40M=y\n")
 
+    # Select a single owner for native USB. IDF stdio/log output is not
+    # framed by the MicroPython HAL mux. Remove explicit competing choices
+    # in this C3 fragment and verify resolved Kconfig in build CI.
+    lines = config.read_text().splitlines()
+    choices = ("CONFIG_ESP_CONSOLE_UART_DEFAULT", "CONFIG_ESP_CONSOLE_UART_CUSTOM",
+               "CONFIG_ESP_CONSOLE_USB_CDC", "CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG",
+               "CONFIG_ESP_CONSOLE_NONE", "CONFIG_ESP_CONSOLE_SECONDARY_NONE",
+               "CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG")
+    lines = [line for line in lines if not any(
+        line.startswith(name + "=") or line == "# " + name + " is not set"
+        for name in choices)]
+    config.write_text("\n".join(lines) + "\nCONFIG_ESP_CONSOLE_NONE=y\n"
+                      "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y\n")
+
     # Hardware REPL ownership is independent of IDF's logging console.
     hal = port / "mphalport.c"
     replace(hal,
