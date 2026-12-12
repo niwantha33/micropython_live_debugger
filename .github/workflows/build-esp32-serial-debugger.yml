@@ -1,9 +1,19 @@
 name: Build ESP32 shared serial live-debugger candidates
 on:
   push:
-    branches: [feat/esp32-serial-mux-debugger, feat/serial-mux-credit-v2]
+    branches: [main, feat/esp32-serial-mux-debugger, feat/serial-mux-credit-v2]
+    paths:
+      - 'esp32/serial_mux/**'
+      - '.github/workflows/build-esp32-serial-debugger.yml'
+      - 'firmware/MICROPYTHON_REF'
+      - 'firmware/patches/**'
+      - 'esp32/frozen/**'
+      - 'esp32/tests/test_serial_mux*.py'
+      - 'esp32/SERIAL_MUX_DEBUGGER.md'
   pull_request:
     paths:
+      - 'firmware/MICROPYTHON_REF'
+      - 'esp32/SERIAL_MUX_DEBUGGER.md'
       - 'esp32/serial_mux/**'
       - '.github/workflows/build-esp32-serial-debugger.yml'
       - 'firmware/patches/**'
@@ -61,51 +71,7 @@ jobs:
             grep -Fx "CONFIG_ESPTOOLPY_FLASHFREQ_40M=y" "$BUILD/sdkconfig"
             grep -Fx "CONFIG_ESP_CONSOLE_NONE=y" "$BUILD/sdkconfig"
             grep -Fx "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y" "$BUILD/sdkconfig"
-            if grep -Eq '^CONFIG_ESP_CONSOLE_(USB_SERIAL_JTAG|SECONDARY_USB_SERIAL_JTAG|USB_SERIAL_JTAG_ENABLED)=y
-            grep -Fx "CONFIG_ESPTOOLPY_FLASHMODE_DIO=y" "$BUILD/sdkconfig"
-            grep -Fx "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y" "$BUILD/sdkconfig"
-            test -s "$BUILD/flasher_args.json"
-          fi
-          readelf -sW "$BUILD/micropython.elf" > symbols.txt
-          for sym in mps_serial_mux_module mps_mux_port_service mps_mux_encode mp_module_dbg mps_mux_dbg_abort; do
-            grep -E "[[:space:]]$sym$" symbols.txt
-          done
-          awk '$NF=="dbg_ring" && $3==16384 {ok=1} END {exit !ok}' symbols.txt
-          strings -a "$BUILD/micropython.elf" > strings.txt
-          for name in mpy_studio_mux_start.py mpy_studio_mux_debug.py mpy_studio_trace_pump.py; do grep -Fq "$name" strings.txt; done
-          mkdir -p out
-          cp "$BUILD/firmware.bin" "out/firmware_$TARGET-serial-debugger.bin"
-          cp "$BUILD/sdkconfig" out/
-          cp "$BUILD/micropython.elf" out/
-          if [ -f "$BUILD/flasher_args.json" ]; then cp "$BUILD/flasher_args.json" out/; fi
-          cp esp32/SERIAL_MUX_DEBUGGER.md out/TESTING.md
-          {
-            echo "source_commit: $(git rev-parse HEAD)"
-            echo "micropython_commit: $(git -C micropython rev-parse HEAD)"
-            echo "board: $BOARD"
-            echo "physical_transport: $PHYSICAL"
-            if [ "$TARGET" = esp32c3 ]; then
-              echo "flash_frequency: 40m"
-              echo "flash_mode: dio"
-              echo "flash_size: 4MB"
-              echo "user_startup: enabled"
-            fi
-            echo "serial_wire_revision: 1"
-            echo "serial_credit_revision: 2"
-            echo "pump_protocol: 5"
-            echo "rta_ring_capacity: 16383"
-            echo "debug_stream_channel: 2"
-            echo "transport_completion: UNVERIFIED"
-            echo "qualification: UNVALIDATED_SHARED_SERIAL_DEBUGGER"
-            echo "sha256: $(sha256sum "out/firmware_$TARGET-serial-debugger.bin" | cut -d' ' -f1)"
-          } > out/VERSION.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: serial-debugger-${{ matrix.target }}-UNVALIDATED
-          path: out/
-          if-no-files-found: error
-          retention-days: 14
- "$BUILD/sdkconfig"; then
+            if grep -Eq '^CONFIG_ESP_CONSOLE_(USB_SERIAL_JTAG|SECONDARY_USB_SERIAL_JTAG|USB_SERIAL_JTAG_ENABLED)=y$' "$BUILD/sdkconfig"; then
               echo "Unexpected IDF USB console enabled in C3 MUX candidate"
               exit 1
             fi
