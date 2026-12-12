@@ -33,9 +33,23 @@ class CandidateBootTest(unittest.TestCase):
         before = self.main.read_bytes()
         install(self.root)
         self.assertIn("CONFIG_ESPTOOLPY_FLASHFREQ_40M=y", self.config.read_text())
+        self.assertIn("CONFIG_ESP_CONSOLE_NONE=y", self.config.read_text())
+        self.assertIn("CONFIG_ESP_CONSOLE_SECONDARY_NONE=y", self.config.read_text())
         self.assertIn("#if MICROPY_HW_ENABLE_UART_REPL || MICROPY_HW_ESP_USB_SERIAL_JTAG", self.hal.read_text())
         self.assertNotIn("CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED", self.hal.read_text())
         self.assertEqual(before, self.main.read_bytes())
+
+    def test_removes_competing_console_choices(self):
+        self.config.write_text("CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y\n"
+                               "CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y\n"
+                               "# CONFIG_ESP_CONSOLE_NONE is not set\n")
+        install(self.root)
+        config = self.config.read_text()
+        self.assertIn("CONFIG_ESP_CONSOLE_NONE=y", config)
+        self.assertIn("CONFIG_ESP_CONSOLE_SECONDARY_NONE=y", config)
+        self.assertNotIn("CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y", config)
+        self.assertNotIn("CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y", config)
+        self.assertNotIn("# CONFIG_ESP_CONSOLE_NONE is not set", config)
 
     def test_rejects_missing_user_startup(self):
         self.main.write_text('pyexec_file_if_exists("boot.py");\n')
