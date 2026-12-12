@@ -56,10 +56,14 @@ void mps_mux_dbg_abort(void) {
     replace(port / "mps_mux_port.c", '#include "mps_mux_port.h"\n',
             '#define MPS_MUX_WITH_DEBUGGER 1\n#include "mps_mux_port.h"\n')
     vm = root / "py/vm.c"
+    # The host mpy-cross compiler also builds py/vm.c. Never require ESP32
+    # headers or symbols in that compiler.
     replace(vm, '#include "py/runtime.h"\n',
-            '#include "py/runtime.h"\n#include "mps_mux_port.h"\n')
+            '#include "py/runtime.h"\n#if defined(ESP_PLATFORM)\n#include "mps_mux_port.h"\n#endif\n')
     replace(vm, "                    MP_THREAD_GIL_EXIT();\n                    MP_THREAD_GIL_ENTER();",
+            "                    #if defined(ESP_PLATFORM)\n"
             "                    mps_mux_port_service();\n"
+            "                    #endif\n"
             "                    MP_THREAD_GIL_EXIT();\n                    MP_THREAD_GIL_ENTER();")
     board = port / "boards" / ("ESP32_GENERIC_C3" if target == "esp32c3" else "ESP32_GENERIC")
     frozen = board / "debugger_frozen"
