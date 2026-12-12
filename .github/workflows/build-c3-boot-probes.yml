@@ -1,0 +1,77 @@
+name: C3 native USB boot isolation probes
+on:
+  push:
+    branches: [fix/c3-native-usb-boot-isolation]
+  pull_request:
+    paths:
+      - 'esp32/serial_mux/install_boot_probe.py'
+      - '.github/workflows/build-c3-boot-probes.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [stock, debugger]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare pinned upstream and optional debugger
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          git clone https://github.com/micropython/micropython.git micropython
+          git -C micropython checkout --detach "$(tr -d '[:space:]' < firmware/MICROPYTHON_REF)"
+          git -C micropython submodule update --init --recursive
+          make -C micropython/mpy-cross
+          if [ "$VARIANT" = debugger ]; then
+            export MPY_DIR="$GITHUB_WORKSPACE/micropython"
+            for p in firmware/patches/0*.sh; do bash "$p"; done
+            python3 esp32/serial_mux/install_port.py micropython --target esp32c3
+            python3 esp32/serial_mux/install_debugger.py micropython --target esp32c3
+          fi
+          python3 esp32/serial_mux/install_boot_probe.py micropython --variant "$VARIANT"
+      - name: Compile diagnostic image
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.5
+          target: esp32c3
+          path: micropython/ports/esp32
+          command: |
+            if [ "${{ matrix.variant }}" = debugger ]; then
+              make BOARD=ESP32_GENERIC_C3 FROZEN_MANIFEST="$PWD/boards/ESP32_GENERIC_C3/manifest_debugger.py" submodules
+              make BOARD=ESP32_GENERIC_C3 FROZEN_MANIFEST="$PWD/boards/ESP32_GENERIC_C3/manifest_debugger.py" -j4
+            else
+              make BOARD=ESP32_GENERIC_C3 submodules
+              make BOARD=ESP32_GENERIC_C3 -j4
+            fi
+      - name: Archive diagnostic-only image
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          BUILD=micropython/ports/esp32/build-ESP32_GENERIC_C3
+          mkdir out
+          cp "$BUILD/firmware.bin" "out/c3-boot-probe-$VARIANT.bin"
+          cp "$BUILD/sdkconfig" "$BUILD/micropython.elf" out/
+          strings -a "$BUILD/micropython.elf" > strings.txt
+          for mark in USB_INIT VM_INIT FROZEN_BOOT_DONE FRIENDLY_REPL; do
+            grep -F "MPS-BOOT: $mark" strings.txt
+          done
+          {
+            echo "qualification: DIAGNOSTIC_ONLY_NOT_RELEASE"
+            echo "variant: $VARIANT"
+            echo "source_commit: $(git rev-parse HEAD)"
+            echo "micropython_commit: $(git -C micropython rev-parse HEAD)"
+            echo "sha256: $(sha256sum "out/c3-boot-probe-$VARIANT.bin" | cut -d' ' -f1)"
+          } > out/VERSION.txt
+          cp esp32/C3_BOOT_ISOLATION.md out/TESTING.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c3-boot-probe-${{ matrix.variant }}-DIAGNOSTIC-ONLY
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
