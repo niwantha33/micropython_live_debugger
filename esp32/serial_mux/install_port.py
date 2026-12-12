@@ -20,6 +20,22 @@ def install(root, target):
         board = port / "boards/ESP32_GENERIC_C3/mpconfigboard.h"
         replace(board, "#define MICROPY_HW_ENABLE_UART_REPL         (1)",
                 "#define MICROPY_HW_ENABLE_UART_REPL         (0)\n#define MICROPY_HW_ESP_USB_SERIAL_JTAG       (1)")
+        # C3 qualification baseline: configure the frequency at build time,
+        # not by modifying the merged image header after compilation.
+        config = port / "boards/sdkconfig.c3"
+        if "CONFIG_ESPTOOLPY_FLASHFREQ_" in config.read_text():
+            raise SystemExit("C3 flash frequency already specified; review upstream defaults")
+        with config.open("a") as out:
+            out.write("\n# C3 shared-serial candidate baseline\nCONFIG_ESPTOOLPY_FLASHFREQ_40M=y\n")
+        # REPL stdout follows the hardware transport, not the IDF logging
+        # console. Do not bypass boot.py/main.py in a qualification image.
+        hal = port / "mphalport.c"
+        replace(hal,
+                "#if MICROPY_HW_ENABLE_UART_REPL || CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED",
+                "#if MICROPY_HW_ENABLE_UART_REPL || MICROPY_HW_ESP_USB_SERIAL_JTAG")
+        replace(hal,
+                "#endif // MICROPY_HW_ENABLE_UART_REPL || CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED",
+                "#endif // MICROPY_HW_ENABLE_UART_REPL || MICROPY_HW_ESP_USB_SERIAL_JTAG")
     else:
         board = port / "boards/ESP32_GENERIC/mpconfigboard.h"
         with board.open("a") as out:
