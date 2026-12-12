@@ -1,0 +1,75 @@
+name: Build ESP32 shared serial HAL smoke candidates
+on:
+  push:
+    branches: [feat/esp32-serial-mux-hal]
+  pull_request:
+    paths:
+      - 'esp32/serial_mux/**'
+      - '.github/workflows/build-esp32-serial-mux.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: esp32c3
+            board: ESP32_GENERIC_C3
+            physical: usb-serial-jtag
+          - target: esp32
+            board: ESP32_GENERIC
+            physical: uart0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone exact upstream
+        run: |
+          set -euo pipefail
+          git clone https://github.com/micropython/micropython.git micropython
+          git -C micropython checkout --detach "$(tr -d '[:space:]' < firmware/MICROPYTHON_REF)"
+          git -C micropython submodule update --init --recursive
+          make -C micropython/mpy-cross
+          python3 -m unittest discover -s esp32/tests -p 'test_serial_mux*.py' -v
+          python3 esp32/serial_mux/install_port.py micropython --target "${{ matrix.target }}"
+      - name: Compile isolated transport candidate
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.5
+          target: ${{ matrix.target }}
+          path: micropython/ports/esp32
+          command: make BOARD=${{ matrix.board }} submodules && make BOARD=${{ matrix.board }} -j4
+      - name: Verify native API and stage test-only artifact
+        env:
+          BOARD: ${{ matrix.board }}
+          TARGET: ${{ matrix.target }}
+          PHYSICAL: ${{ matrix.physical }}
+        run: |
+          set -euo pipefail
+          BUILD="micropython/ports/esp32/build-$BOARD"
+          readelf -sW "$BUILD/micropython.elf" > symbols.txt
+          for sym in mps_serial_mux_module mps_mux_port_service mps_mux_encode; do
+            grep -E "[[:space:]]$sym$" symbols.txt
+          done
+          mkdir -p out
+          cp "$BUILD/firmware.bin" "out/firmware_$TARGET-serial-hal.bin"
+          cp "$BUILD/sdkconfig" out/
+          cp "$BUILD/micropython.elf" out/
+          if [ -f "$BUILD/flasher_args.json" ]; then cp "$BUILD/flasher_args.json" out/; fi
+          cp esp32/SERIAL_MUX_HAL.md out/TESTING.md
+          {
+            echo "source_commit: $(git rev-parse HEAD)"
+            echo "micropython_commit: $(git -C micropython rev-parse HEAD)"
+            echo "board: $BOARD"
+            echo "physical_transport: $PHYSICAL"
+            echo "serial_wire_revision: 1"
+            echo "qualification: UNVALIDATED_TRANSPORT_SMOKE_ONLY"
+            echo "sha256: $(sha256sum "out/firmware_$TARGET-serial-hal.bin" | cut -d' ' -f1)"
+          } > out/VERSION.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: serial-hal-${{ matrix.target }}-UNVALIDATED
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
