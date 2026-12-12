@@ -32,7 +32,7 @@ jobs:
             asset: esp32s3-quad
             folder: ESP32S3-QUAD
             transport: serial-jtag-repl-plus-native-usb-debugger
-            ring: 32767
+            ring: 65535
           - label: ESP32-S3 Octal PSRAM
             board: ESP32_GENERIC_S3
             target: esp32s3
@@ -41,7 +41,7 @@ jobs:
             asset: esp32s3-octal
             folder: ESP32S3-OCTAL
             transport: serial-jtag-repl-plus-native-usb-debugger
-            ring: 32767
+            ring: 65535
           - label: ESP32-C3
             board: ESP32_GENERIC_C3
             target: esp32c3
@@ -127,6 +127,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           VARIANT: ${{ matrix.variant }}
           PSRAM: ${{ matrix.psram }}
+          RING_CAPACITY: ${{ matrix.ring }}
         run: |
           set -euo pipefail
           BUILD="$GITHUB_WORKSPACE/micropython/ports/esp32/build-$BOARD"
@@ -150,6 +151,8 @@ jobs:
           esac
           test -s "$BUILD/firmware.bin"
           test -s "$BUILD/micropython.elf"
+          # Check the actual linked static allocation, not only metadata.
+          readelf -sW "$BUILD/micropython.elf" | awk -v expected="$((RING_CAPACITY+1))" '$NF=="dbg_ring" && $3==expected {found=1} END {exit !found}'
           strings -a "$BUILD/micropython.elf" > "$RUNNER_TEMP/esp32-elf-strings.txt"
           for symbol in globals scope_step_revision rta_names_on step rta_on rta_off set_bp clear_bp rta_ring_capacity rta_ring_revision rta_ring_reservation_peak cdc_memory_barrier; do
             grep -Fxq "$symbol" "$RUNNER_TEMP/esp32-elf-strings.txt" || { echo "ERROR: missing dbg.$symbol"; exit 1; }
@@ -201,7 +204,11 @@ jobs:
             echo "transport: $TRANSPORT"
             echo "pump_protocol: 5"
             echo "pump_transport_revision: 2"
-            if [ "$TARGET" = esp32s3 ]; then echo "cdc_in_short_packet: 1"; fi
+            if [ "$TARGET" = esp32s3 ]; then
+              echo "cdc_in_short_packet: 1"
+              echo "cdc_tx_capacity: 8192"
+              echo "cdc_tx_submit_owner: pump"
+            fi
             echo "rta_ring_capacity: $RING_CAPACITY"
             echo "sha256: $(sha256sum "$OUT/firmware_$ASSET.bin" | awk '{print $1}')"
             echo "scope_step_revision: 1"

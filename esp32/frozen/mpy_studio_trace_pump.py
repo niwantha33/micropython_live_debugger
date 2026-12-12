@@ -114,6 +114,9 @@ def _pump():
     cmd_buf = bytearray()
     dbg.set_pump_fun(_pump)
     host_was_connected = False
+    trace_room = getattr(cdc, 'trace_room', None)
+    drain_limit = 16 if trace_room is not None else 8
+    chunk_size = 512 if trace_room is not None else 256
 
     while _running:
         # CDCInterface.is_open() means the USB interface is configured.
@@ -149,8 +152,13 @@ def _pump():
         # ESP32-S3 TinyUSB CDC uses a Python-side buffering layer. Keep each
         # drain burst short so USB callbacks and the FreeRTOS idle/tick work
         # get regular CPU time while RTA is producing events.
-        while chunks < 8:
-            data = dbg.read_trace(256)
+        while chunks < drain_limit:
+            size = chunk_size
+            if trace_room is not None:
+                size = min(size, trace_room())
+                if size == 0:
+                    break
+            data = dbg.read_trace(size)
             if not data:
                 break
             chunks += 1
@@ -532,7 +540,9 @@ def _pump():
             cmd_buf[:] = cmd_buf[1:]
 
         dbg.unmute()
-        time.sleep_ms(1)
+        # A productive full pass can yield the GIL without adding another
+        # fixed millisecond of latency. Empty/backpressured passes sleep.
+        time.sleep_ms(0 if trace_room is not None and chunks == drain_limit else 1)
 
 
 def start():
