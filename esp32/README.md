@@ -1,3 +1,72 @@
+# ESP32-S3 and ESP32-C3 RTA integrity candidates (2026-12-11)
+
+**Development candidates only.** Pico 2 W QA-04 passed on its separately
+archived firmware. That result is not ESP32 qualification.
+
+| Board | Normal REPL/upload | Dedicated debugger |
+|---|---|---|
+| ESP32-S3 | USB-Serial/JTAG connector | Native USB CDC connector |
+| ESP32-C3 | Stock USB Serial/JTAG or board UART0 REPL | UART1 via external 3.3 V USB-TTL adapter |
+
+S3 uses the stable SPSC transmit queue, bounded drain, complete-write handling
+and separate transport byte counters. C3 does not have a programmable USB
+device peripheral like the S3. Its development candidate uses UART1 at
+921600 baud, 8N1, with TX GPIO4 and RX GPIO5. Check the exact board schematic
+and ensure those pins are free before use; these are candidate defaults, not
+a universal board pinout. Cross TX to RX, RX to TX, connect common GND, and
+use **3.3 V logic**, not RS-232 or 5 V. Power the board normally; do not
+connect the adapter's VCC. UART has no USB-DTR disconnect notification,
+so use a dedicated idle board and turn RTA off before unplugging the adapter.
+
+The candidate isolates RTA to the main Python thread (not a full FreeRTOS
+scheduler trace), reserves complete timing transitions and records transport
+revision 2 byte-conservation evidence. S3 uses a 32 KiB native trace ring;
+C3 uses 16 KiB. These static RAM budgets and sustained throughput must be
+measured separately. Neither board is physically qualified by a build.
+
+### ESP32-S3 PSRAM variants
+
+Choose the artifact matching the module's actual PSRAM wiring, not just its
+USB VID/PID. The default upstream S3 build uses Quad PSRAM; the
+`SPIRAM_OCT` board variant enables Octal PSRAM. Use the Octal candidate for
+the reported S3 with embedded 8 MiB PSRAM and Quad initialization failure.
+Both images use the same native debugger, RTA and transport code. Build
+verification checks the generated sdkconfig; each artifact has its own
+filename, sdkconfig, SHA-256 and VERSION.txt with PSRAM mode and variant.
+No runtime autodetection or universal binary is claimed.
+
+Flash the S3 combined image at offset 0x0 using only the UART connector
+(after backing up files and verifying the chip and firmware SHA-256).
+On boot require successful PSRAM initialization, then check `gc.mem_free()`
+and `esp32.idf_heap_info(esp32.HEAP_DATA)`. Hardware checks must establish
+the actual external RAM capacity and mode; a successful compile or REPL
+does not establish this. Reconnect the native debugger USB only after
+normal boot. Repeat full QA-08, including the previously failing paused
+call-stack and GC tests. Both variants remain UNVALIDATED until tested.
+
+Use the board-specific artifact and its VERSION.txt. Check the chip before
+flashing; never flash an S3 image on a C3 or erase an existing filesystem
+without a backup. Use the build's partition/flash metadata and board
+documentation for flashing offsets. Keep the stock REPL independent.
+
+With the companion Studio qualification changes, use the actual COM ports:
+
+```powershell
+npm run qualify:hardware -- --port COM11 --board esp32s3 --confirm-dedicated-board --cycles 100 --files --debug-port COM13 --confirm-separate-debug-adapter --debug-execution --rta-stress
+npm run qualify:hardware -- --port <REPL_COM> --board esp32c3 --confirm-dedicated-board --cycles 100 --files --debug-port <UART_ADAPTER_COM> --confirm-separate-debug-adapter --debug-execution --rta-stress
+```
+
+The S3 COM numbers are historical examples, not current detection; replace
+all placeholders with actual enumerated ports. C3 debug baud defaults to
+921600 for this test. The host bridge can also use MPS_DEBUG_BAUD=921600;
+normal REPL baud remains unchanged. Full VS Code GUI configuration and
+hardware stress, watchdog/reset recovery and at least 30-second RTA endurance
+must still be validated on each target. No stable image is replaced.
+
+---
+
+## Historical S3 checkpoint (before transport revision 2)
+
 # ESP32-S3 debugger hardware-test layout
 
 For the current hardware-validation phase use the two ESP32-S3 USB interfaces
