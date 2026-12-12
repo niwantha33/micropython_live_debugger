@@ -1,0 +1,21 @@
+name: Shared ESP32 serial mux host contracts
+on:
+  pull_request:
+    paths:
+      - 'esp32/serial_mux/**'
+      - 'esp32/frozen/mpy_studio_serial_mux.py'
+      - 'esp32/tests/test_serial_mux*.py'
+      - '.github/workflows/serial-mux-host.yml'
+  push:
+    branches: [feat/esp32-serial-mux-native-session]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-wire:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          command -v cc
+          python3 -m unittest discover -s esp32/tests -p 'test_serial_mux*.py' -v
