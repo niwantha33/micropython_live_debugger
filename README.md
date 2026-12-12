@@ -31,17 +31,17 @@ The RP2 candidate at `fb1a08186b060bf757191ba9f4fad273ff2abd38` passed the [four
 
 ## ESP32-C3 — physical shared-serial qualification (FW-C3-04)
 
-**Development candidate only; not approved for release.** [FW-C3-03 (PR #31)](https://github.com/niwantha33/micropython_live_debugger/pull/31) configures 40 MHz flash at build time, uses the hardware-selected native USB REPL output path, and preserves normal user startup. The stock and debugger boot probes have demonstrated friendly/raw REPL on the owner's test board, with `dbg` and `mpy_studio_dbgref` imports on the debugger probe. These are diagnostic observations, not production candidate HIL evidence. The original startup failure's root cause is not established.
+**Development candidate only; not approved for release.** [FW-C3-03 (PR #31)](https://github.com/niwantha33/micropython_live_debugger/pull/31) configures 40 MHz flash at build time, uses the hardware-selected native USB REPL output path, and preserves normal user startup. The stock and debugger boot probes have demonstrated friendly/raw REPL on dedicated test hardware, with `dbg` and `mpy_studio_dbgref` imports on the debugger probe. These are diagnostic observations, not production candidate HIL evidence. The original startup failure's root cause is not established.
 
 ### Connections
 
 ```text
 Windows / MicroPython Studio
-  COM29 -> native USB Serial/JTAG (303A:1001) -> REPL + files + debugger + RTA
-  COM30 -> CH340K (1A86:7522) -> UART0 flashing / boot diagnostics
+  Native USB Serial/JTAG (303A:1001) -> REPL + files + debugger + RTA
+  USB-to-UART bridge -> UART0 flashing / boot diagnostics
 ```
 
-These COM numbers are examples from the qualification board. Discover actual ports with `python -m serial.tools.list_ports -v`; use the native USB interface for shared-serial HIL. Do not open a second debugger connection or use the older dedicated-UART1 image.
+Serial port assignments vary by system. Discover actual ports with `python -m serial.tools.list_ports -v`; use the native USB interface for shared-serial HIL. Do not open a second debugger connection or use the older dedicated-UART1 image.
 
 ### 1. Obtain the exact candidate
 
@@ -50,44 +50,24 @@ Use the successful [FW-C3-03 candidate CI run](https://github.com/niwantha33/mic
 Extract the archive to a new folder. Use Windows PowerShell (esptool 4.9 syntax below; adjust paths/ports):
 
 ```powershell
-$fw = 'C:\Users\niwan\Downloads\serial-debugger-esp32c3-UNVALIDATED'
+$fw = Read-Host 'Enter the extracted firmware artifact directory'
 $bin = Join-Path $fw 'firmware_esp32c3-serial-debugger.bin'
 $version = Join-Path $fw 'VERSION.txt'
 Get-Content $version
 Get-Content (Join-Path $fw 'flasher_args.json')
 $expected = (Get-Content $version | Where-Object { $_ -match '^sha256:' }) -replace '^sha256:\s*',''
-if ($expected -notmatch '^[0-9a-fA-F]{64}
-
-- `firmware/patches/`: ordered native source modifications; `firmware/MICROPYTHON_REF` pins upstream MicroPython.
-- `firmware/BUILD.md`: build and safety instructions.
-- `rp2/` on the integrated candidate: frozen startup modules and tests.
-- `host/` and `target/`: original prototype tools and test fixtures. Not current Studio installation instructions.
-- `protocol/SPEC.md`: historical wire protocol reference; consult the matching Studio bridge and firmware pump for the current implementation.
-- `.github/workflows/`: build-only candidate CI with version metadata and matching ELF symbols.
-
-## Building and publishing
-
-See [firmware build instructions](firmware/BUILD.md). Use the exact source revision and the board-specific CI workflow. A CI build does not establish physical hardware compatibility.
-
-The distribution repository maintains independent pinned inputs, checksums, and publication policy. Changes here must not silently replace published firmware or advance those pins. Keep source branches and commits referenced by existing distributions available.
-
-[Historical development notes](ROADMAP.md) describe the original prototype, not current release status.
-
-## License
-
-[MIT](LICENSE). Built on MicroPython by Damien George and contributors.
- -or (Get-FileHash $bin -Algorithm SHA256).Hash -ne $expected) { throw 'Candidate SHA256 mismatch' }
+if ($expected -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash $bin -Algorithm SHA256).Hash -ne $expected) { throw 'Candidate SHA256 mismatch' }
 ```
 
 Require the manifest to identify `ESP32_GENERIC_C3`, `usb-serial-jtag`, serial credit revision 2, `UNVALIDATED_SHARED_SERIAL_DEBUGGER`, `flash_frequency: 40m`, `flash_mode: dio`, `flash_size: 4MB` and `user_startup: enabled`. Confirm the source commit against the intended CI run and generated flash settings (C3 merged image at 0x0). Do not change the manifest to satisfy the runner.
 
 ### 2. Flash and verify on a dedicated backed-up board
 
-Close serial tools and Studio board connections. Identify the target by chip, MAC and flash size. Hold BOOT, press/release RESET, release BOOT. Confirm the UART bridge can communicate before any write. Retain an independent complete flash backup; never overwrite a prior backup.
+Close serial tools and Studio board connections. Identify the intended target by chip and flash size; keep unique device identifiers private. Hold BOOT, press/release RESET, release BOOT. Confirm the UART bridge can communicate before any write. Retain an independent complete flash backup; never overwrite a prior backup.
 
 ```powershell
-$flashPort = 'COM30'
-$replPort = 'COM29'
+$flashPort = Read-Host 'Enter the UART flashing port'
+$replPort = Read-Host 'Enter the native USB REPL port'
 python -m esptool --chip esp32c3 --port $flashPort --baud 115200 --before no_reset --after no_reset flash_id
 # Continue only after confirming the dedicated ESP32-C3 and 4 MB flash.
 $backup = Join-Path $fw ("flash-backup-" + [guid]::NewGuid() + ".raw")
@@ -137,7 +117,7 @@ Only supply the confirmation flags after actually meeting their conditions. The 
 | RTA | Seven workloads; 25,598 ordered events; zero native/pump loss; exact byte conservation; existing 10-second capture deadline |
 | Cleanup | Unique fixture cleanup, acknowledged CLOSE, clean daemon exit |
 
-Keep the unique JSON report under `reports/qualification/shared-serial/` with the firmware manifest, SHA-256, exact host commit, flash verification and startup evidence. After CLOSE or a fault, reset before reconnecting; inspect any remaining uniquely named fixtures. Do not automatically delete user files or retry failed gates.
+Keep logs and flash backups private; redact personal paths, unique hardware identifiers, serial numbers and user data before sharing evidence. Keep the unique JSON report under `reports/qualification/shared-serial/` with the firmware manifest, SHA-256, exact host commit, flash verification and startup evidence. After CLOSE or a fault, reset before reconnecting; inspect any remaining uniquely named fixtures. Do not automatically delete user files or retry failed gates.
 
 **FW-C3-04 remains pending until an actual hardware report passes.** A passing backend HIL report does not establish GUI, disconnect recovery, OS COM reopen, long-duration endurance, or general release qualification. Do not publish this candidate or advance distribution pins on the basis of CI or diagnostic probe results alone.
 
