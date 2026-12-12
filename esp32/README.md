@@ -202,3 +202,20 @@ No firmware from these test branches is automatically released.
 ## Scope/step candidate qualification
 
 The shared native core now includes paused-user globals, next-opcode stepping and `dbg.scope_step_revision()` (revision 1). The ESP32-specific frozen pump rejects internal or oversized global scope replies without truncation. Preserve the 256-byte CDC buffers and bounded drain bursts. Validate both physical interfaces, breakpoint, locals, globals, actual variable change during stepping, Continue, RTA and reattachment. The 30-second RTA watchdog test remains mandatory. No Pico qualification substitutes for this test.
+
+
+### S3 high-rate RTA candidate (ESP-RTA-02)
+
+The observed 32 KiB ring reached a 32,752-byte reservation watermark and lost
+7,744 bytes. Six CDC callback errors also occurred. The candidate increases
+the S3 static native ring to 64 KiB (65,535 usable), and its Python TX queue
+to 8 KiB. Both Quad and Octal configurations are built and the linked ring
+size is checked. C3 and RP2 native capacities are unchanged. The S3 pump
+drains up to sixteen 512-byte chunks per pass, reserves command capacity,
+and yields without an additional fixed delay after a full productive pass.
+The existing 512-byte native read cap and application sleep semantics are
+unchanged. Only the pump submits TX after completion; callback exceptions
+remain counted, with details available via `dbgref.cdc.tx_error_snapshot()`.
+No test thresholds are relaxed. Check actual byte conservation, zero loss
+and zero errors at 1 ms and sustained 5 ms workload rates before promotion.
+A larger finite buffer does not prove sustainable throughput or WCET.

@@ -30,6 +30,16 @@ trace_drained = 0
 trace_written = 0
 trace_dropped = 0
 reply_dropped = 0
+stack_requests = 0
+stack_native_done = 0
+stack_reply_size = 0
+stack_reply_accepted = 0
+stack_diagnostics = False
+
+
+def stack_snapshot():
+    return {'requests': stack_requests, 'native_done': stack_native_done,
+            'reply_size': stack_reply_size, 'reply_accepted': stack_reply_accepted}
 
 
 def transport_snapshot():
@@ -40,7 +50,9 @@ def transport_snapshot():
 
 def _write_reply(cdc, frame):
     global reply_dropped
-    reply_dropped += len(frame) - _write_all(cdc, frame)
+    accepted = _write_all(cdc, frame)
+    reply_dropped += len(frame) - accepted
+    return accepted
 
 
 def _write_all(cdc, data, max_retries=40):
@@ -96,11 +108,15 @@ def _globals_reply(depth):
 def _pump():
     global _running, bytes_in, cmds, continues
     global trace_drained, trace_written, trace_dropped
+    global stack_requests, stack_native_done, stack_reply_size, stack_reply_accepted
     import mpy_studio_dbgref as dbgref
     cdc = dbgref.cdc
     cmd_buf = bytearray()
     dbg.set_pump_fun(_pump)
     host_was_connected = False
+    trace_room = getattr(cdc, 'trace_room', None)
+    drain_limit = 16 if trace_room is not None else 8
+    chunk_size = 512 if trace_room is not None else 256
 
     while _running:
         # CDCInterface.is_open() means the USB interface is configured.
@@ -136,8 +152,13 @@ def _pump():
         # ESP32-S3 TinyUSB CDC uses a Python-side buffering layer. Keep each
         # drain burst short so USB callbacks and the FreeRTOS idle/tick work
         # get regular CPU time while RTA is producing events.
-        while chunks < 8:
-            data = dbg.read_trace(256)
+        while chunks < drain_limit:
+            size = chunk_size
+            if trace_room is not None:
+                size = min(size, trace_room())
+                if size == 0:
+                    break
+            data = dbg.read_trace(size)
             if not data:
                 break
             chunks += 1
@@ -286,18 +307,32 @@ def _pump():
                 except Exception:
                     pass
             elif cmd_type == 0x17:
-                # call_stack: return list of (fun_bc_ptr, ip_off)
+                # Distinguish native collection, formatting and USB acceptance.
+                stack_requests += 1
+                stack_reply_size = stack_reply_accepted = 0
+                if stack_diagnostics:
+                    print("[mps-stack] request", stack_requests)
                 try:
                     stack = dbg.call_stack()
+                    stack_native_done += 1
+                    if stack_diagnostics:
+                        print("[mps-stack] native done", len(stack))
                     text = "stack=" + repr(stack)
+                    if len(text.encode()) > 250:
+                        text = "err: call stack exceeds single frame"
                 except Exception as e:
                     text = "err: " + repr(e)
                 payload = text.encode()[:250]
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
+                stack_reply_size = len(frame)
+                if stack_diagnostics:
+                    print("[mps-stack] reply bytes", stack_reply_size)
                 try:
-                    _write_reply(cdc, frame)
+                    stack_reply_accepted = _write_reply(cdc, frame)
                 except Exception:
                     pass
+                if stack_diagnostics:
+                    print("[mps-stack] accepted", stack_reply_accepted)
             elif cmd_type == 0x12:
                 try:
                     depth = cmd_buf[3] if cmd_len > 0 else 0
@@ -431,7 +466,7 @@ def _pump():
                 depth = cmd_buf[3] if cmd_len > 0 else 0
                 payload = _globals_reply(depth).encode()
                 frame = bytes([0xAA, 0x03, len(payload)]) + payload
-                _write_all(cdc, frame)
+                _write_reply(cdc, frame)
             elif cmd_type == 0x22:
                 # pump_info: debug-CDC capability handshake. This lets Studio
                 # verify the exact Python pump without touching the REPL port.
@@ -505,7 +540,9 @@ def _pump():
             cmd_buf[:] = cmd_buf[1:]
 
         dbg.unmute()
-        time.sleep_ms(1)
+        # A productive full pass can yield the GIL without adding another
+        # fixed millisecond of latency. Empty/backpressured passes sleep.
+        time.sleep_ms(0 if trace_room is not None and chunks == drain_limit else 1)
 
 
 def start():

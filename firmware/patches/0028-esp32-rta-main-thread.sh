@@ -35,7 +35,7 @@ volatile uint32_t mp_dbg_rta_esp_usb_depth = 0;
 source = once(source, "#define DBG_RING_SIZE 32768\n#elif defined(PICO_RP2040) && PICO_RP2040",
     """#define DBG_RING_SIZE 32768
 #elif defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32S3
-#define DBG_RING_SIZE 32768
+#define DBG_RING_SIZE 65536
 #elif defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32C3
 #define DBG_RING_SIZE 16384
 #elif defined(PICO_RP2040) && PICO_RP2040""")

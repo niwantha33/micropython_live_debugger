@@ -24,10 +24,10 @@ def _esp32_tasks():
 
 def configure_usb():
     import usb.device
-    from mpy_studio_esp_cdc import DebugCDC
+    from mpy_studio_s3_cdc import DebugCDC
 
     # Use the stable cross-core TX queue; retain a bounded buffer and stock RX.
-    dbg_cdc = DebugCDC(timeout=0, txbuf=1024, rxbuf=256)
+    dbg_cdc = DebugCDC(timeout=0, txbuf=8192, rxbuf=256)
 
     # The reliable ESP32-S3 REPL/upload path is the separate USB-Serial/JTAG
     # interface. Keep native TinyUSB dedicated to the debugger during hardware
