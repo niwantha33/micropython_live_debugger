@@ -2,7 +2,7 @@ name: Build ESP32-S3 and ESP32-C3 debugger candidates
 
 on:
   push:
-    branches: [feat/esp32-s3-c3-rta-candidates, feat/esp32-s3-quad-octal-psram]
+    branches: [feat/esp32-s3-c3-rta-candidates, feat/esp32-s3-quad-octal-psram, fix/esp32s3-call-stack-cdc-completion]
   pull_request:
     paths:
       - 'firmware/patches/**'
@@ -156,6 +156,7 @@ jobs:
           done
           if [ "$TARGET" = esp32s3 ]; then
             grep -Fq 'mpy_studio_esp_cdc.py' "$RUNNER_TEMP/esp32-elf-strings.txt"
+            grep -Fq 'mpy_studio_s3_cdc.py' "$RUNNER_TEMP/esp32-elf-strings.txt"
             grep -Fq 'mpy_studio_start.py' "$RUNNER_TEMP/esp32-elf-strings.txt"
           else
             grep -Fq 'mpy_studio_c3_start.py' "$RUNNER_TEMP/esp32-elf-strings.txt"
@@ -200,6 +201,7 @@ jobs:
             echo "transport: $TRANSPORT"
             echo "pump_protocol: 5"
             echo "pump_transport_revision: 2"
+            if [ "$TARGET" = esp32s3 ]; then echo "cdc_in_short_packet: 1"; fi
             echo "rta_ring_capacity: $RING_CAPACITY"
             echo "sha256: $(sha256sum "$OUT/firmware_$ASSET.bin" | awk '{print $1}')"
             echo "scope_step_revision: 1"
