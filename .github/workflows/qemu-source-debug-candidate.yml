@@ -1,0 +1,36 @@
+name: QEMU Python source debug candidate
+on:
+  pull_request:
+    paths:
+      - 'qemu/**'
+      - '.github/workflows/qemu-source-debug-candidate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Host controller tests
+        run: python3 -m unittest discover -s qemu/tests -v
+      - name: Install QEMU and ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm build-essential
+      - name: Checkout exact upstream firmware
+        run: |
+          git init "$RUNNER_TEMP/micropython"
+          git -C "$RUNNER_TEMP/micropython" fetch --depth=1 https://github.com/micropython/micropython.git "$(cat qemu/MICROPYTHON_REF)"
+          git -C "$RUNNER_TEMP/micropython" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/micropython" submodule update --init --depth 1 lib/berkeley-db-1.xx lib/micropython-lib
+      - name: Build candidate and qualify actual emulated hardware
+        run: |
+          bash qemu/build.sh "$RUNNER_TEMP/micropython"
+          python3 qemu/tests/qualify_qemu.py "$RUNNER_TEMP/micropython/ports/qemu/build-mps-source-debug/firmware.elf"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qemu-source-debug-test-only
+          path: ${{ runner.temp }}/micropython/ports/qemu/build-mps-source-debug/firmware.elf
+          if-no-files-found: error
