@@ -204,7 +204,7 @@ class Debugger:
         # Global call events select only the exact compiled source identity.
         if frame.f_code.co_filename != SOURCE:
             return None
-        if event != "line":
+        if event not in ("line", "opcode"):
             return self.trace
         req = self.wire.poll()
         if req is not None:
@@ -212,8 +212,8 @@ class Debugger:
         if self.expired():
             raise Cancelled("debugger lease expired")
         d = depth(frame)
-        should_stop = self.pause_requested or frame.f_lineno in self.breakpoints
-        if self.mode == "stepIn" or (self.mode == "next" and d <= self.step_depth) or (self.mode == "stepOut" and d < self.step_depth):
+        should_stop = self.pause_requested or (event == "line" and frame.f_lineno in self.breakpoints)
+        if event == "line" and (self.mode == "stepIn" or (self.mode == "next" and d <= self.step_depth) or (self.mode == "stepOut" and d < self.step_depth)):
             reason = "step"
             should_stop = True
         elif self.pause_requested:

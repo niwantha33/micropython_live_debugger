@@ -131,6 +131,25 @@ def overlay(root):
     #else
     top = mp_call_function_n_kw(callback, 3, 0, a);
     #endif''')
+    # A one-line Python loop may never produce another LINE event. Poll
+    # bounded transport work at a low opcode cadence on traced frames,
+    # without synthesizing line breakpoints or step completion.
+    patch("py/profile.c", """        top = mp_prof_callback_invoke(callback, args);
+    }
+
+    // SETTRACE event RETURN""", """        top = mp_prof_callback_invoke(callback, args);
+    }
+    #if MICROPY_MPS_QEMU_SOURCE_DEBUG
+    else if (callback != MP_OBJ_NULL) {
+        static uint32_t mps_opcode_count;
+        if ((++mps_opcode_count & 63) == 0) {
+            args->event = MP_OBJ_NEW_QSTR(MP_QSTR_opcode);
+            top = mp_prof_callback_invoke(callback, args);
+        }
+    }
+    #endif
+
+    // SETTRACE event RETURN""")
     # Do not modify the regular UART0 REPL; the frozen controller uses UART1.
     for name, contents in changes.items():
         (root / name).write_text(contents)

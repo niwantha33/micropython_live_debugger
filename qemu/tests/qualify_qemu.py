@@ -67,11 +67,11 @@ class DebugPeer:
         self.peer = peer
         self.session = secrets.token_hex(16)
         self.id = 0
-    def request(self, command, **fields):
+    def request(self, command, expected=True, **fields):
         self.id += 1
         self.peer.send(dict(id=self.id, session=self.session, command=command, **fields))
         result = self.peer.recv()
-        assert result.get("id") == self.id and result.get("session") == self.session and result.get("ok") is True, result
+        assert result.get("id") == self.id and result.get("session") == self.session and result.get("ok") is expected, result
         return result
     def event(self, kind):
         result = self.peer.recv()
@@ -160,6 +160,52 @@ def main(elf):
         d.event("running"); assert d.event("terminated")["reason"] == "completed"
         assert b"123" in until(repl, b"\x04\x04>")
         print("QFW-03 stop, heartbeat, restart and raw REPL recovery: PASS")
+        d = start()
+        closure = "def outer():\n    x=7\n    def inner():\n        y=x+1\n        return y\n    return inner()\nouter()\n"
+        d.request("launch", source=closure, lines=[5])
+        d.event("running")
+        stop = d.event("stopped")
+        assert stop["frames"][0]["line"] == 5 and stop["frames"][0]["name"] == "inner", stop
+        local = {v["name"]: v["value"] for v in stop["frames"][0]["locals"]}
+        assert local["x"] == "7" and local["y"] == "8", local
+        assert any(f["name"] == "outer" for f in stop["frames"][1:]), stop
+        peer.send(dict(id=999, session="f"*32, command="continue"))
+        d.request("ping")
+        assert d.request("breakpoints", lines=[6,999])["breakpoints"] == [{"line": 6, "verified": True}, {"line":999, "verified":False}]
+        d.request("breakpoints", lines=[])
+        d.request("continue")
+        assert d.event("terminated")["reason"] == "completed"
+        until(repl, b"\x04\x04>")
+        print("QFW-04 closure values, nested call stack, live breakpoint changes, foreign session rejection: PASS")
+        d = start()
+        d.request("launch", expected=False, source="def :\n", lines=[])
+        assert d.event("terminated")["reason"] == "error"
+        until(repl, b"\x04\x04>")
+        d = start()
+        d.request("launch", source="x=0\nwhile True: x+=1\n", lines=[])
+        d.event("running"); d.request("pause")
+        assert d.event("stopped")["reason"] == "pause"
+        d.request("continue"); d.request("stop")
+        assert d.event("terminated")["reason"] == "cancelled"
+        until(repl, b"\x04\x04>")
+        print("QFW-05 compile error recovery, running pause/continue/stop in one-line loop: PASS")
+        d = start()
+        d.request("launch", source="x=1\nx=2\n", lines=[1])
+        d.event("running"); d.event("stopped")
+        peer.sock.settimeout(20)
+        assert d.event("terminated")["reason"] == "cancelled"
+        peer.sock.settimeout(10)
+        until(repl, b"\x04\x04>")
+        print("QFW-06 abandoned debugger lease expiry and REPL recovery: PASS")
+        monitor("stop")
+        status = monitor("query-status")
+        assert status["running"] is False
+        regs = monitor("human-monitor-command", {"command-line":"info registers"})
+        assert all(re.search(r"\bR0?%d=" % i, regs, re.I) for i in range(16)), regs
+        led(0)
+        monitor("cont")
+        assert monitor("query-status")["running"] is True
+        print("QFW-07 QMP CPU register visibility, halt/resume and LED persistence: PASS")
     finally:
         for peer in reversed(peers):
             peer.close()
