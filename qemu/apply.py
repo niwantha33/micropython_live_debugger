@@ -29,6 +29,17 @@ def overlay(root):
 #define MICROPY_ENABLE_SOURCE_LINE (1)
 #define MICROPY_MPS_QEMU_SOURCE_DEBUG (1)
 #endif''')
+    # The Studio intentionally disables semihosting. Upstream ARM startup
+    # invokes semihosting before enabling UART; that traps on this launch.
+    startup = "ports/qemu/mcu/arm/startup.c"
+    patch(startup, "    mp_semihosting_init();", """    #if !MICROPY_MPS_QEMU_SOURCE_DEBUG
+    mp_semihosting_init();
+    #endif""")
+    patch(startup, "    mp_semihosting_exit(status);", """    #if !MICROPY_MPS_QEMU_SOURCE_DEBUG
+    mp_semihosting_exit(status);
+    #else
+    (void)status;
+    #endif""")
     # Both layouts must remain identical up to the ASM-only tail. Other ports,
     # frozen code, loaded .mpy and native functions get no name metadata.
     name = "py/emitglue.h"

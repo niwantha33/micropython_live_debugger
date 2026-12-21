@@ -38,7 +38,10 @@ def until(sock, marker):
     while marker not in data:
         if len(data) > 65536 or time.monotonic() > end:
             raise RuntimeError("UART0 response exceeded bound")
-        chunk = sock.recv(1)
+        try:
+            chunk = sock.recv(1)
+        except TimeoutError as exc:
+            raise TimeoutError("UART0 waiting for %r; received %r" % (marker, bytes(data[-256:]))) from exc
         if not chunk:
             raise EOFError("UART0 closed")
         data.extend(chunk)
